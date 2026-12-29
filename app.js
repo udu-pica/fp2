@@ -100,7 +100,7 @@ function weakTopics(rows, min = 4) {
   const m = {}; for (const r of rows) (m[r.f + '|' + r.t] ||= []).push(r);
   return Object.entries(m).filter(([, x]) => x.length >= min).map(([k, x]) => ({f: k[0], t: k.slice(2), known: known(x), ...rate(x)})).sort((a, b) => a.known - b.known);
 }
-function pickDaily(qs, rec, today, size = 10, rnd = Math.random, rows = null, topicOf = {}) {
+function pickDaily(qs, rec, today, size = 10, rnd = Math.random, rows = null, topicOf = {}, calc = []) {
   const due = qs.filter(q => rec[q.id]?.due && rec[q.id].due <= today).sort((a, b) => rec[a.id].due < rec[b.id].due ? -1 : 1);
   const fresh = shuffle(qs.filter(q => !rec[q.id]), rnd);
   const out = due.slice(0, size - Math.min(3, fresh.length));      // 新しい問題も最低3問
@@ -111,15 +111,25 @@ function pickDaily(qs, rec, today, size = 10, rnd = Math.random, rows = null, to
     const o = new Map(fresh.map(q => [q, pri(q) + rnd() * .4])); fresh.sort((a, b) => o.get(a) - o.get(b));
   }
   while (out.length < size && fresh.length) {                       // 弱い分野ほど多く
-    const f = fresh.map(q => q.f).sort((a, b) => cnt[a] / w[a] - cnt[b] / w[b])[0];
-    out.push(...fresh.splice(fresh.findIndex(q => q.f === f), 1)); cnt[f]++;
+    const full = out.some(q => calc.includes(q.id)), light = fresh.filter(q => !calc.includes(q.id));   // 計算問題は1回に1問まで
+    const pool = full && light.length ? light : fresh;
+    const f = pool.map(q => q.f).sort((a, b) => cnt[a] / w[a] - cnt[b] / w[b])[0], q = pool.find(q => q.f === f);
+    fresh.splice(fresh.indexOf(q), 1); out.push(q); cnt[f]++;
   }
   const rest = qs.filter(q => !out.includes(q)).sort((a, b) =>      // 足りなければ、前回誤答・古い順
     (rec[a.id]?.lastOk ? 1 : 0) - (rec[b.id]?.lastOk ? 1 : 0) || ((rec[a.id]?.last || '') < (rec[b.id]?.last || '') ? -1 : 1));
   out.push(...rest.slice(0, size - out.length));
   return shuffle(out, rnd);
 }
-function pickPerField(qs, per = 10) { return Object.keys(FIELDS).flatMap(f => shuffle(qs.filter(q => q.f === f)).slice(0, per)); }
+// 模試・腕試し。計算問題の数を本番に近づける(問題が足りない分野では増える)
+const CALC_MAX = {L: 0, R: 1, F: 3, T: 1, E: 0, S: 1};
+function pickPerField(qs, per = 10, calc = [], rnd = Math.random) {
+  return Object.keys(FIELDS).flatMap(f => {
+    const x = shuffle(qs.filter(q => q.f === f), rnd), hard = x.filter(q => calc.includes(q.id)), easy = x.filter(q => !calc.includes(q.id));
+    const h = Math.max(Math.min(CALC_MAX[f], hard.length), Math.min(hard.length, per - easy.length));
+    return shuffle([...hard.slice(0, h), ...easy.slice(0, per - h)], rnd);
+  });
+}
 function cleanState(o) {                                            // 保存データ・バックアップの検査
   const s = {v: 1, rec: {}, ses: {}, exam: null, placed: false, day: {}, dojo: []};
   if (!o || typeof o !== 'object' || o.v !== 1 || !o.rec || typeof o.rec !== 'object') return null;
@@ -191,7 +201,7 @@ if (typeof document !== 'undefined') {
       return `<button class="opt ${cls}" data-pick="${c}" ${open ? 'disabled' : ''}>${tag}${n + 1}. ${esc(t)}${open ? `<small>${esc(why)}</small>` : ''}</button>`;
     }).join('');
   }
-  const explain = q => `<div class="exp"><h3>ポイント</h3><p>${esc(q.e)}</p><p class="sub" style="margin:0">根拠:${esc(q.s)}<br>${q.v === 1 ? '主要な数字は2026年4月1日時点の資料と照合済み' : q.v === 2 ? '計算・理論の問題(法令の数字に左右されません)' : '法令の知識から作成(資料との個別照合はまだ)'}<br>細目:${esc(q.ox ? OXT[q.id] : TP[q.id])}・問題番号 ${q.id}</p></div>`;
+  const explain = q => `<div class="exp"><h3>ポイント</h3><p>${esc(q.e)}</p><p class="sub" style="margin:0">根拠:${esc(q.s)}<br>${q.v === 1 ? '主要な数字は2026年4月1日時点の資料と照合済み' : q.v === 2 ? '計算・理論の問題(法令の数字に左右されません)' : '法令の知識から作成(資料との個別照合はまだ)'}<br>細目:${esc(q.ox ? OXT[q.id] : TP[q.id])}・問題番号 ${q.id}${window.NO_OX.includes(q.id) ? '<br>計算問題。公表されている学科試験では、60問中2〜7問ほどです' : ''}</p></div>`;
 
   function oxView() {
     const s = S.ses.ox, it = s.items[s.i], q = BY[it.id], open = it.p != null, good = it.p === q.a;
@@ -229,7 +239,7 @@ if (typeof document !== 'undefined') {
       <div class="foot"><div><button class="go" data-go="home">ホームへ</button></div></div>`;
   }
   function log() {
-    const r = Object.values(S.rec), n = r.reduce((a, x) => a + x.n, 0), wait = r.filter(x => x.due).length, rows = rowsNow(), weak = weakTopics(rows).slice(0, 6);
+    const r = Object.entries(S.rec).filter(([id]) => BY[id]).map(x => x[1]), n = r.reduce((a, x) => a + x.n, 0), wait = r.filter(x => x.due).length, rows = rowsNow(), weak = weakTopics(rows).slice(0, 6);
     return `<main><div class="head"><button data-go="home">戻る</button><b>記録</b></div>
       <h2>受検日</h2><input type="date" id="exam" aria-label="受検日" value="${S.exam || ''}"><p class="sub" style="margin-top:8px">2027年は2月1日〜28日、3月1日〜24日に受検できます。</p>
       <h2>成績の一覧</h2><p class="sub">各問題の直近の解答による正答率です。○×は勘でも半分当たるため、4択の数字とは直接比べられません。</p>
@@ -254,7 +264,7 @@ if (typeof document !== 'undefined') {
       '【分野別(各問題の直近の解答)】', '分野:アプリ4択/アプリ一問一答/過去問道場', ...Object.keys(FIELDS).map(f => { const x = rows.filter(r => r.f === f); return `${FIELDS[f][0]}:${c(x, 'q')}/${c(x, 'ox')}/${c(x, 'dojo')}`; }),
       '※○×の一問一答は、勘でも約50%正解します。', '', '【優先して復習したい細目】', ...(fw.length ? fw.slice(0, 8).map(w => `${FIELDS[w.f][0]}>${w.t}:${w.ok}/${w.n}`) : ['データ不足']), '',
       ...(S.dojo.length ? ['【過去問道場の学習日(解答数、正答率)】', ...Object.entries(days).slice(-10).map(([d, x]) => `${d}:${x[0]}件、${Math.round(x[1] / x[0] * 100)}%`), ''] : []),
-      `アプリの復習待ち:${Object.values(S.rec).filter(x => x.due).length}問`, '', '【相談したいこと】', '学習時間は1日30分〜1時間です。優先すべき細目と理由、次の1週間の計画を提案してください。件数が少ない項目は、判断の確かさも教えてください。'].join('\n');
+      `アプリの復習待ち:${Object.entries(S.rec).filter(([id, x]) => BY[id] && x.due).length}問`, '', '【相談したいこと】', '学習時間は1日30分〜1時間です。優先すべき細目と理由、次の1週間の計画を提案してください。件数が少ない項目は、判断の確かさも教えてください。'].join('\n');
   }
   let missF = '';
   function miss() {
@@ -291,14 +301,14 @@ if (typeof document !== 'undefined') {
     R = {k: 'mock', items: s.items}; delete S.ses.mock; save(); go('result');
   }
   const acts = {
-    daily() { S.ses.daily ? go('daily') : start('daily', pickDaily(QS, S.rec, today(), 10, Math.random, rowsNow(), TP)); },
+    daily() { S.ses.daily ? go('daily') : start('daily', pickDaily(QS, S.rec, today(), 10, Math.random, rowsNow(), TP, window.NO_OX)); },
     ox() { S.ses.ox ? go('ox') : start('ox', pickDaily(OX, S.rec, today(), 20, Math.random, rowsNow(), OXT)); },
     async ai() {
       const t = document.getElementById('aitext'), m = document.getElementById('aimsg'); t.value = aiText(); t.hidden = false;
       try { await navigator.clipboard.writeText(t.value); m.textContent = 'コピーしました。'; } catch { t.select(); m.textContent = '自動でコピーできません。選択された文字を長押ししてコピーしてください。'; }
     },
-    place() { S.ses.place ? go('place') : start('place', shuffle(pickPerField(QS))); },
-    mock() { lastTick = Date.now(); S.ses.mock ? go('mock') : start('mock', pickPerField(QS), {left: MOCK_SEC}); },
+    place() { S.ses.place ? go('place') : start('place', shuffle(pickPerField(QS, 10, window.NO_OX))); },
+    mock() { lastTick = Date.now(); S.ses.mock ? go('mock') : start('mock', pickPerField(QS, 10, window.NO_OX), {left: MOCK_SEC}); },
     next() {
       const s = S.ses[view];
       if (s.i < s.items.length - 1) { s.i++; save(); render(); scrollTo(0, 0); return; }
