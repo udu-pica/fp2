@@ -1,5 +1,5 @@
 // 問題や画面を更新したら VERSION を変える
-const VERSION = 'fp2-2026-12-29-3';
+const VERSION = 'fp2-2026-12-29-4';
 const FILES = ['./', './index.html', './app.js', './questions.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
