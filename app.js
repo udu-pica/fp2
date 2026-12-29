@@ -1,0 +1,356 @@
+// ── 学習ロジック(画面に依存しない) ──
+const FIELDS = {
+  L: ['ライフプランニング', 'light-dark(#c74a00,#ff9a5c)'], R: ['リスク管理', 'light-dark(#b8175a,#ff86b4)'],
+  F: ['金融資産運用', 'light-dark(#0b5fc4,#7db8ff)'], T: ['タックスプランニング', 'light-dark(#6438b0,#bd9cff)'],
+  E: ['不動産', 'light-dark(#7a5200,#e2b45a)'], S: ['相続・事業承継', 'light-dark(#00737b,#5fd0d8)']
+};
+const GAPS = [1, 3, 7, 14];           // 誤答の翌日 → 正解ごとに3・7・14日後
+const MOCK_SEC = 120 * 60, PASS = 36;
+const pad = n => String(n).padStart(2, '0');
+const dayStr = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const addDays = (s, n) => { const [y, m, d] = s.split('-').map(Number); return dayStr(new Date(y, m - 1, d + n)); };
+const daysTo = (a, b) => { const t = s => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, m - 1, d); }; return Math.round((t(b) - t(a)) / 864e5); };
+const shuffle = (a, rnd = Math.random) => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+function grade(prev, ok, unsure, today) {
+  const p = prev || {n: 0, ok: 0, step: null, due: null};
+  const r = {...p, n: p.n + 1, ok: p.ok + (ok ? 1 : 0), last: today, lastOk: ok};
+  if (!ok || unsure) { r.step = 0; r.due = addDays(today, GAPS[0]); }
+  else if (p.due && p.due <= today) {
+    if (p.step + 1 < GAPS.length) { r.step = p.step + 1; r.due = addDays(today, GAPS[r.step]); }
+    else { r.step = null; r.due = null; }   // 14日後も正解なら卒業
+  }
+  return r;
+}
+const fieldStat = (qs, rec, f) => {
+  const all = qs.filter(q => q.f === f), done = all.filter(q => rec[q.id]);
+  return {all: all.length, done: done.length, ok: done.filter(q => rec[q.id].lastOk).length};
+};
+// 4択→○×。a: 1=正しい記述 0=誤った記述
+function makeOX(qs, no) {
+  return qs.filter(q => !no.includes(q.id)).flatMap(q => {
+    const neg = q.q.includes('最も不適切');
+    const stem = q.q.replace(/に関する(次の)?(一般的な)?記述のうち、最も(不)?適切なものはどれか。/, 'に関する記述')
+      .replace(/として、?最も適切なものはどれか。/, 'として適切か');
+    return q.c.map(([t, why], i) => ({id: `${q.id}-${i + 1}`, f: q.f, q: stem, t, why, a: (i === q.a) !== neg ? 1 : 0, e: q.e, s: q.s, v: q.v, ox: true}));
+  });
+}
+// 過去問道場のCSV。1行=[日付, 時刻, 出典, 肢, 正誤, 分野, 細目, 同一行の何件目か]
+const DOJO_F = {'ライフプランニングと資金計画': 'L', 'リスク管理': 'R', '金融資産運用': 'F', 'タックスプランニング': 'T', '不動産': 'E', '相続・事業承継': 'S'};
+function csvRows(text) {
+  const out = []; let row = [], v = '', quote = false;
+  text = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c !== '"') v += c; else if (text[i + 1] === '"') { v += c; i++; } else quote = false; }
+    else if (c === '"') quote = true;
+    else if (c === ',') { row.push(v); v = ''; }
+    else if (c === '\n') { row.push(v); out.push(row); row = []; v = ''; }
+    else v += c;
+  }
+  if (v || row.length) { row.push(v); out.push(row); }
+  return out.filter(x => x.some(y => y.trim()));
+}
+function parseDojo(text) {
+  const [h, ...rows] = csvRows(text), at = n => (h || []).indexOf(n);
+  if (['学習日', '出典', '正誤', '分野'].some(n => at(n) < 0)) return null;
+  const seen = {}, list = []; let skip = 0;
+  for (const x of rows) {
+    const d = (x[at('学習日')] || '').replace(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/, (_, y, m, z) => `${y}-${pad(m)}-${pad(z)}`), f = DOJO_F[x[at('分野')]];
+    const src = (x[at('出典')] || '').match(/fp2-siken\.com\/kakomon\/([\w]+\/\d+)/)?.[1], ok = {'○': 1, '×': 0}[x[at('正誤')]];
+    if (!/^\d{4}-\d\d-\d\d$/.test(d) || !f || !src || ok == null) { skip++; continue; }
+    const base = [d, x[at('時刻')] || '', src, at('肢番号') < 0 ? '' : x[at('肢番号')], ok, f, x[at('細目')] || ''], k = base.join('|');
+    seen[k] = (seen[k] || 0) + 1; list.push([...base, seen[k]]);
+  }
+  return {list, skip};
+}
+function mergeDojo(old, add) {
+  const m = new Map(old.map(r => [r.join('|'), r])), n = m.size;
+  for (const r of add) m.set(r.join('|'), r);
+  return {list: [...m.values()].sort((a, b) => (a[0] + a[1] < b[0] + b[1] ? -1 : a[0] + a[1] > b[0] + b[1] ? 1 : 0)), added: m.size - n};
+}
+// 成績の集計。各問題・各肢の直近の解答を使う。g: 当てずっぽうで正解する確率
+function collect(qs, ox, topics, rec, dojo) {
+  const rows = [];
+  for (const q of qs) if (rec[q.id]) rows.push({k: 'q', f: q.f, t: topics[q.id], ok: rec[q.id].lastOk ? 1 : 0, g: .25});
+  for (const q of ox) if (rec[q.id]) rows.push({k: 'ox', f: q.f, t: topics[q.id.split('-')[0]], ok: rec[q.id].lastOk ? 1 : 0, g: .5});
+  const last = new Map(); for (const r of dojo) last.set(r[2] + '#' + r[3], r);
+  for (const r of last.values()) rows.push({k: 'dojo', f: r[5], t: r[6], ok: r[4], g: r[3] ? .5 : .25});
+  return rows;
+}
+const rate = (rows, k) => { const x = k ? rows.filter(r => r.k === k) : rows; return {n: x.length, ok: x.reduce((a, r) => a + r.ok, 0)}; };
+// 推測で当たる分を除いた理解度(0〜1)。件数が少ないうちは0.5寄りに見る
+function known(rows) {
+  if (!rows.length) return .5;
+  const g = {}; for (const r of rows) (g[r.g] ||= []).push(r.ok);
+  let s = 0; for (const k in g) { const x = g[k], p = x.reduce((a, b) => a + b, 0) / x.length; s += Math.max(0, (p - k) / (1 - k)) * x.length; }
+  return (s + .5 * 4) / (rows.length + 4);
+}
+// 過去問道場で直近が誤答の肢を、問題ページごとにまとめる
+function dojoMiss(dojo) {
+  const last = new Map(), page = new Map();
+  for (const r of dojo) last.set(r[2] + '#' + r[3], r);
+  for (const r of last.values()) if (!r[4]) {
+    const m = r[2].match(/^(\d{4})_(\d{1,2})\/(\d+)$/), x = page.get(r[2]) || {src: r[2], f: r[5], t: r[6], name: m ? `${m[1]}年${+m[2]}月 問${+m[3]}` : r[2], n: []};
+    if (r[3]) x.n.push(r[3]); page.set(r[2], x);
+  }
+  return [...page.values()].map(x => ({...x, n: x.n.sort()}));
+}
+function weakTopics(rows, min = 4) {
+  const m = {}; for (const r of rows) (m[r.f + '|' + r.t] ||= []).push(r);
+  return Object.entries(m).filter(([, x]) => x.length >= min).map(([k, x]) => ({f: k[0], t: k.slice(2), known: known(x), ...rate(x)})).sort((a, b) => a.known - b.known);
+}
+function pickDaily(qs, rec, today, size = 10, rnd = Math.random, rows = null, topicOf = {}) {
+  const due = qs.filter(q => rec[q.id]?.due && rec[q.id].due <= today).sort((a, b) => rec[a.id].due < rec[b.id].due ? -1 : 1);
+  const fresh = shuffle(qs.filter(q => !rec[q.id]), rnd);
+  const out = due.slice(0, size - Math.min(3, fresh.length));      // 新しい問題も最低3問
+  const cnt = {}, w = {};
+  for (const f in FIELDS) { const s = fieldStat(qs, rec, f); w[f] = 1 + 3 * (rows ? 1 - known(rows.filter(r => r.f === f)) : s.done >= 3 ? 1 - s.ok / s.done : .5); cnt[f] = 0; }
+  if (rows) {                                                       // 同じ分野なら、苦手な細目を先に
+    const tk = {}, pri = q => (tk[q.f + topicOf[q.id]] ??= known(rows.filter(r => r.f === q.f && r.t === topicOf[q.id])));
+    const o = new Map(fresh.map(q => [q, pri(q) + rnd() * .4])); fresh.sort((a, b) => o.get(a) - o.get(b));
+  }
+  while (out.length < size && fresh.length) {                       // 弱い分野ほど多く
+    const f = fresh.map(q => q.f).sort((a, b) => cnt[a] / w[a] - cnt[b] / w[b])[0];
+    out.push(...fresh.splice(fresh.findIndex(q => q.f === f), 1)); cnt[f]++;
+  }
+  const rest = qs.filter(q => !out.includes(q)).sort((a, b) =>      // 足りなければ、前回誤答・古い順
+    (rec[a.id]?.lastOk ? 1 : 0) - (rec[b.id]?.lastOk ? 1 : 0) || ((rec[a.id]?.last || '') < (rec[b.id]?.last || '') ? -1 : 1));
+  out.push(...rest.slice(0, size - out.length));
+  return shuffle(out, rnd);
+}
+function pickPerField(qs, per = 10) { return Object.keys(FIELDS).flatMap(f => shuffle(qs.filter(q => q.f === f)).slice(0, per)); }
+function cleanState(o) {                                            // 保存データ・バックアップの検査
+  const s = {v: 1, rec: {}, ses: {}, exam: null, placed: false, day: {}, dojo: []};
+  if (!o || typeof o !== 'object' || o.v !== 1 || !o.rec || typeof o.rec !== 'object') return null;
+  const D = /^\d{4}-\d\d-\d\d$/;
+  for (const [id, r] of Object.entries(o.rec)) if (/^[A-Z]\d+(-\d)?$/.test(id) && r && Number.isInteger(r.n) && Number.isInteger(r.ok))
+    s.rec[id] = {n: r.n, ok: r.ok, last: D.test(r.last) ? r.last : '2026-01-01', lastOk: !!r.lastOk, step: [0, 1, 2, 3].includes(r.step) ? r.step : null, due: D.test(r.due) && [0, 1, 2, 3].includes(r.step) ? r.due : null};
+  if (D.test(o.exam)) s.exam = o.exam;
+  s.placed = !!o.placed;
+  if (o.day && D.test(o.day.d) && Number.isInteger(o.day.n)) s.day = {d: o.day.d, n: o.day.n};
+  if (Array.isArray(o.dojo)) s.dojo = o.dojo.filter(r => Array.isArray(r) && r.length === 8 && typeof r[1] === 'string' && typeof r[3] === 'string' && D.test(r[0]) && (r[4] === 0 || r[4] === 1) && FIELDS[r[5]] && typeof r[2] === 'string' && typeof r[6] === 'string');
+  for (const k of ['daily', 'field', 'place', 'mock', 'ox']) {
+    const x = o.ses?.[k];
+    if (x && Array.isArray(x.items) && x.items.length && x.items.every(i => i && typeof i.id === 'string' && (k === 'ox' || Array.isArray(i.o) && [...i.o].sort().join() === '0,1,2,3')))
+      s.ses[k] = {...x, i: Math.min(Math.max(x.i | 0, 0), x.items.length - 1), left: Number.isFinite(x.left) ? x.left : MOCK_SEC};
+  }
+  return s;
+}
+if (typeof module !== 'undefined') module.exports = {grade, pickDaily, pickPerField, cleanState, addDays, daysTo, fieldStat, FIELDS, makeOX, parseDojo, mergeDojo, collect, known, weakTopics, rate, dojoMiss};
+
+// ── 画面 ──
+if (typeof document !== 'undefined') {
+  const QS = window.QUESTIONS, OX = makeOX(QS, window.NO_OX), TP = window.TOPICS, BY = Object.fromEntries([...QS, ...OX].map(q => [q.id, q])), KEY = 'fp2-gakka';
+  const app = document.getElementById('app'), today = () => dayStr(new Date());
+  const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+  let S, view = 'home', saveOk = true, note = '', timer = null, arm = '';
+  try { S = cleanState(JSON.parse(localStorage.getItem(KEY))); } catch { }
+  S ||= {v: 1, rec: {}, ses: {}, exam: null, placed: false, day: {}, dojo: []};
+  for (const k in S.ses) {                                          // 更新で消えた問題を外す
+    S.ses[k].items = S.ses[k].items.filter(i => BY[i.id]);
+    if (!S.ses[k].items.length) delete S.ses[k]; else S.ses[k].i = Math.min(S.ses[k].i, S.ses[k].items.length - 1);
+  }
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); saveOk = true; } catch { saveOk = false; } };
+  const bump = () => { const t = today(); S.day = S.day.d === t ? {d: t, n: S.day.n + 1} : {d: t, n: 1}; };
+  const NAMES = {daily: '今日の10問', field: '分野別', place: '腕試し', mock: '模擬試験', ox: '一問一答'};
+  const OXT = Object.fromEntries(OX.map(q => [q.id, TP[q.id.split('-')[0]]]));
+  const rowsNow = () => collect(QS, OX, TP, S.rec, S.dojo), pct = x => x.n ? Math.round(x.ok / x.n * 100) + '%' : '―';
+  const start = (k, qs, extra = {}) => {
+    S.ses[k] = {i: 0, items: qs.map(q => (q.ox ? {id: q.id} : {id: q.id, o: shuffle([0, 1, 2, 3])})), ...extra};
+    save(); go(k);
+  };
+  const go = v => { view = v; arm = ''; note = ''; render(); scrollTo(0, 0); };
+  const sym = f => `<span class="sym" style="--c:${FIELDS[f][1]}">${f}</span>`;
+  const qtext = q => esc(q.q).replace(/最も不適切なもの/g, '<mark>最も不適切なもの</mark>');
+  const dueN = () => QS.filter(q => S.rec[q.id]?.due && S.rec[q.id].due <= today()).length;
+
+  function home() {
+    const d = S.ses.daily, n = d ? d.items.length : 10, at = d ? d.items.filter(i => i.p != null).length : 0;
+    const track = Array.from({length: n}, (_, i) => `<i class="${i < at ? 'd' : i === at ? 'n' : ''}"></i>`).join('<b></b>');
+    const left = S.exam ? daysTo(today(), S.exam) : null, fresh = QS.filter(q => !S.rec[q.id]).length;
+    const m = S.ses.mock, p = S.ses.place;
+    return `<div class="hero"><div><div class="top"><span>FP2級 学科</span><button data-go="log">${left == null ? '受検日を設定' : left > 0 ? `試験まで${left}日` : left === 0 ? '今日が試験日' : '受検日を変更'}</button></div>
+      <h1>今日の10問</h1><div class="track" aria-hidden="true">${track}</div>
+      <p>${d ? `${at}問まで進んでいます` : `復習 ${dueN()}問・まだ解いていない問題 ${fresh}問`}</p>
+      <button class="go" data-act="daily">${d ? '続きから' : S.day.d === today() ? 'もう10問解く' : 'はじめる'}</button></div></div>
+    <main>${saveOk ? '' : '<p class="exp">学習記録を保存できませんでした。ブラウザの設定や空き容量を確認してください。</p>'}
+      <p class="sub" style="margin-top:14px">今日解いた問題 ${S.day.d === today() ? S.day.n : 0}問</p>
+      <div class="modes"><button data-act="ox"><span><b>一問一答</b><br><span class="sub">${S.ses.ox ? `${S.ses.ox.items.filter(i => i.p != null).length}/${S.ses.ox.items.length}問まで進んでいます` : '○×で20問ずつ。片手で進められます'}</span></span><span class="num">${OX.filter(q => S.rec[q.id]).length}/${OX.length}</span></button>
+      ${S.placed ? '' : `<button data-act="place"><span><b>腕試し(6分野×10問)</b><br><span class="sub">得意・苦手を測り、出題の配分を決めます</span></span><span class="num">${p ? `${p.items.filter(i => i.p != null).length}/${p.items.length}` : '60問'}</span></button>`}
+      <button data-act="mock"><span><b>模擬試験</b><br><span class="sub">${m ? '途中から再開できます' : `120分・${PASS}問正解で合格。中断できます`}</span></span><span class="num">${m ? `残り${Math.ceil(m.left / 60)}分` : '60問'}</span></button>
+      <button data-go="log"><span><b>記録・AI相談・CSV読み込み</b></span><span>開く</span></button></div>
+      <h2>分野別</h2><div class="fields">${Object.keys(FIELDS).map(f => { const s = fieldStat(QS, S.rec, f); return `<button data-field="${f}">${sym(f)}<span>${FIELDS[f][0]}<br><span class="sub">${s.done}/${s.all}問に解答</span></span><span class="num">${s.done ? Math.round(s.ok / s.done * 100) + '%' : '―'}</span></button>`; }).join('')}</div>
+      <p class="sub" style="margin-top:22px">問題は2026年4月1日時点の法令に基づくオリジナルです。2027年5月までの学科試験が対象です。誤りが残っている可能性があるため、迷った点はテキストや公的資料でも確認してください。</p></main>`;
+  }
+
+  function options(q, it, open) {
+    return it.o.map((c, n) => {
+      const [t, why] = q.c[c], cls = open ? (c === q.a ? 'right' : c === it.p ? 'miss' : '') : it.p === c ? 'sel' : '';
+      const tag = open ? (c === q.a ? `<strong>正解${c === it.p ? '(あなたの解答)' : ''}</strong>` : c === it.p ? '<strong>あなたの解答</strong>' : '') : '';
+      return `<button class="opt ${cls}" data-pick="${c}" ${open ? 'disabled' : ''}>${tag}${n + 1}. ${esc(t)}${open ? `<small>${esc(why)}</small>` : ''}</button>`;
+    }).join('');
+  }
+  const explain = q => `<div class="exp"><h3>ポイント</h3><p>${esc(q.e)}</p><p class="sub" style="margin:0">根拠:${esc(q.s)}<br>${q.v === 1 ? '主要な数字は2026年4月1日時点の資料と照合済み' : q.v === 2 ? '計算・理論の問題(法令の数字に左右されません)' : '法令の知識から作成(資料との個別照合はまだ)'}<br>細目:${esc(q.ox ? OXT[q.id] : TP[q.id])}・問題番号 ${q.id}</p></div>`;
+
+  function oxView() {
+    const s = S.ses.ox, it = s.items[s.i], q = BY[it.id], open = it.p != null, good = it.p === q.a;
+    return `<main><div class="head"><button data-go="home">中断</button>${sym(q.f)}<span class="sub">一問一答</span><span class="num">${s.i + 1}/${s.items.length}</span></div>
+      <p class="q sub" style="margin-bottom:8px">${esc(q.q)}</p><p class="q" style="font-size:19px;margin-top:0">${esc(q.t)}</p>
+      ${open ? `<h2 role="status" style="margin-top:0;color:var(--${good ? 'ok' : 'ng'})">${good ? '正解' : '不正解'}(答えは${q.a ? '○' : '×'})</h2><p>${esc(q.why)}</p>${explain(q)}` : ''}</main>
+      <div class="foot"><div>${open ? `${good ? `<button data-act="unsure" aria-pressed="${!!it.u}">自信なし</button>` : ''}<button class="go" data-act="next">${s.i === s.items.length - 1 ? '結果を見る' : '次へ'}</button>`
+        : '<button class="oxb" data-pick="1" aria-label="正しい">○</button><button class="oxb" data-pick="0" aria-label="誤り">×</button>'}</div></div>`;
+  }
+  function quiz(k) {
+    const s = S.ses[k], it = s.items[s.i], q = BY[it.id], open = it.p != null, last = s.i === s.items.length - 1;
+    return `<main><div class="head"><button data-go="home">中断</button>${sym(q.f)}<span class="sub">${NAMES[k]}</span><span class="num">${s.i + 1}/${s.items.length}</span></div>
+      <p class="q">${qtext(q)}</p>${open ? `<h2 style="margin-top:0;color:var(--${it.p === q.a ? 'ok' : 'ng'})" role="status">${it.p === q.a ? '正解' : '不正解'}</h2>` : ''}${options(q, it, open)}${open ? explain(q) : ''}</main>
+      ${open ? `<div class="foot"><div>${it.p === q.a ? `<button data-act="unsure" aria-pressed="${!!it.u}">自信なし</button>` : ''}<button class="go" data-act="next">${last ? '結果を見る' : '次へ'}</button></div></div>` : ''}`;
+  }
+  const clock = s => `${pad(Math.floor(s / 60))}:${pad(Math.floor(s % 60))}`;
+  function mock() {
+    const s = S.ses.mock, it = s.items[s.i], q = BY[it.id], done = s.items.filter(i => i.p != null).length;
+    if (s.list) return `<main><div class="head"><button data-act="list">問題に戻る</button><span class="num" id="clock">${clock(s.left)}</span></div><h2>解答状況 ${done}/${s.items.length}</h2>
+      <p class="sub">「未」は未解答、「後」は後で見直す問題です。</p><div class="grid">${s.items.map((x, i) => `<button data-jump="${i}" aria-pressed="${x.p != null}">${i + 1}${x.m ? '後' : x.p == null ? '未' : ''}</button>`).join('')}</div>
+      <p style="margin-top:20px"><button class="go" data-act="finish">${arm === 'finish' ? 'もう一度押すと採点します' : '採点する'}</button></p></main>`;
+    return `<main><div class="head"><button data-go="home">中断</button><button data-act="list">一覧</button><span class="sub">${s.i + 1}/${s.items.length}</span><span class="num" id="clock">${clock(s.left)}</span></div>
+      <p class="q">${qtext(q)}</p>${options(q, it, false)}<button data-act="mark" aria-pressed="${!!it.m}">後で見直す</button></main>
+      <div class="foot"><div><button data-act="prev" ${s.i ? '' : 'disabled'}>前へ</button><button class="go" data-act="mnext">${s.i === s.items.length - 1 ? '一覧へ' : '次へ'}</button></div></div>`;
+  }
+  let R = null;
+  function result() {
+    const n = R.items.length, ok = R.items.filter(i => i.p === BY[i.id].a).length;
+    const fs = Object.keys(FIELDS).map(f => { const x = R.items.filter(i => BY[i.id].f === f); return [f, x.length, x.filter(i => i.p === BY[i.id].a).length]; }).filter(x => x[1]);
+    const miss = R.items.filter(i => i.p !== BY[i.id].a);
+    return `<main><h2>${NAMES[R.k]}の結果</h2><p class="score">${ok}<span style="font-size:22px"> / ${n}問</span></p>
+      <p>${R.k === 'mock' ? (n === 60 ? (ok >= PASS ? `合格ライン${PASS}問を超えました。` : `合格ラインまであと${PASS - ok}問です。`) : '') : ''}${miss.length ? '間違えた問題は明日の復習に入ります。' : '全問正解です。'}</p>
+      ${fs.map(([f, a, b]) => `<div style="--c:${FIELDS[f][1]};margin:12px 0"><span>${FIELDS[f][0]}</span> <span class="num">${b}/${a}</span><div class="bar"><i style="width:${b / a * 100}%"></i></div></div>`).join('')}
+      ${miss.length ? `<h2>間違えた問題</h2>${miss.map(i => `<details><summary>${esc(BY[i.id].t || BY[i.id].q.split('\n')[0])}</summary>${BY[i.id].ox ? `<p>答えは${BY[i.id].a ? '○' : '×'}。${esc(BY[i.id].why)}</p>` : `<p class="q">${qtext(BY[i.id])}</p>${options(BY[i.id], i, true)}`}${explain(BY[i.id])}</details>`).join('')}` : ''}</main>
+      <div class="foot"><div><button class="go" data-go="home">ホームへ</button></div></div>`;
+  }
+  function log() {
+    const r = Object.values(S.rec), n = r.reduce((a, x) => a + x.n, 0), wait = r.filter(x => x.due).length, rows = rowsNow(), weak = weakTopics(rows).slice(0, 6);
+    return `<main><div class="head"><button data-go="home">戻る</button><b>記録</b></div>
+      <h2>受検日</h2><input type="date" id="exam" aria-label="受検日" value="${S.exam || ''}"><p class="sub" style="margin-top:8px">2027年は2月1日〜28日、3月1日〜24日に受検できます。</p>
+      <h2>成績の一覧</h2><p class="sub">各問題の直近の解答による正答率です。○×は勘でも半分当たるため、4択の数字とは直接比べられません。</p>
+      <table><thead><tr><th>分野</th><th>4択</th><th>一問一答</th><th>過去問道場</th></tr></thead><tbody>${Object.keys(FIELDS).map(f => { const x = rows.filter(r => r.f === f); return `<tr><td>${FIELDS[f][0]}</td>${['q', 'ox', 'dojo'].map(k => `<td class="num">${pct(rate(x, k))}</td>`).join('')}</tr>`; }).join('')}</tbody></table>
+      ${weak.length ? `<h2>優先して復習したい細目</h2>${weak.map(w => `<div style="--c:${FIELDS[w.f][1]};margin:12px 0">${esc(w.t)} <span class="num">${w.ok}/${w.n}</span><div class="bar"><i style="width:${w.ok / w.n * 100}%"></i></div></div>`).join('')}<p class="sub">4件以上の解答があるものから、勘で当たる分と件数の少なさを考慮して選んでいます。</p>` : ''}
+      <p>アプリでのべ${n}問に解答、復習待ち${wait}問</p>
+      <h2>過去問道場のCSV</h2><p class="sub">${S.dojo.length ? `${S.dojo.length}件を取り込み済み(${S.dojo[0][0]}〜${S.dojo.at(-1)[0]})。` : ''}新しいCSVを選ぶと、増えた分だけ追加されます。内容は端末の外に送られません。</p>
+      <label class="file"><input type="file" id="csv">CSVを選ぶ</label><p id="csvmsg" role="alert">${esc(csvMsg)}</p>${dojoMiss(S.dojo).length ? `<button class="go" data-go="miss">間違えた問題を解き直す(${dojoMiss(S.dojo).length}問)</button>` : ""}
+      <h2>AIに相談する</h2><p class="sub">成績のまとめと相談文をコピーして、ClaudeやGPTに貼り付けてください。</p>
+      <button class="go" data-act="ai">相談用のまとめをコピー</button><textarea id="aitext" aria-label="相談用のまとめ" readonly hidden></textarea><p id="aimsg" role="alert"></p>
+      <h2>バックアップ</h2><p class="sub">記録はこのスマホの中だけにあります。機種変更や、ブラウザのデータを消す前に、下の文字をコピーしてメモなどに保存してください。</p>
+      <textarea id="data" aria-label="バックアップデータ" spellcheck="false">${esc(JSON.stringify({...S, ses: {}}))}</textarea>
+      <div class="row"><button data-act="copy">コピー</button><button data-act="load">${arm === 'load' ? 'もう一度押すと上書きします' : '貼り付けた記録を読み込む'}</button></div>
+      <p role="status">${esc(note)}</p></main>`;
+  }
+
+  let csvMsg = '';
+  function aiText() {
+    const rows = rowsNow(), c = (x, k) => { const s = rate(x, k); return s.n ? `${s.ok}/${s.n}(${pct(s)})` : '―'; }, fw = weakTopics(rows);
+    const days = {}; for (const r of S.dojo) { const d = days[r[0]] ||= [0, 0]; d[0]++; d[1] += r[4]; }
+    return ['FP2級 学科試験の学習状況です。', `作成日:${today()}`, `受検予定日:${S.exam ? `${S.exam}(あと${daysTo(today(), S.exam)}日)` : '未定(2027年2月または3月)'}`, '法令基準日:2026年4月1日', '合格基準:四答択一60問中36問', '',
+      '【分野別(各問題の直近の解答)】', '分野:アプリ4択/アプリ一問一答/過去問道場', ...Object.keys(FIELDS).map(f => { const x = rows.filter(r => r.f === f); return `${FIELDS[f][0]}:${c(x, 'q')}/${c(x, 'ox')}/${c(x, 'dojo')}`; }),
+      '※○×の一問一答は、勘でも約50%正解します。', '', '【優先して復習したい細目】', ...(fw.length ? fw.slice(0, 8).map(w => `${FIELDS[w.f][0]}>${w.t}:${w.ok}/${w.n}`) : ['データ不足']), '',
+      ...(S.dojo.length ? ['【過去問道場の学習日(解答数、正答率)】', ...Object.entries(days).slice(-10).map(([d, x]) => `${d}:${x[0]}件、${Math.round(x[1] / x[0] * 100)}%`), ''] : []),
+      `アプリの復習待ち:${Object.values(S.rec).filter(x => x.due).length}問`, '', '【相談したいこと】', '学習時間は1日30分〜1時間です。優先すべき細目と理由、次の1週間の計画を提案してください。件数が少ない項目は、判断の確かさも教えてください。'].join('\n');
+  }
+  let missF = '';
+  function miss() {
+    const all = dojoMiss(S.dojo), wt = Object.fromEntries(weakTopics(rowsNow(), 1).map((w, i) => [w.f + w.t, i]));
+    const fs = Object.keys(FIELDS).filter(f => all.some(x => x.f === f)), list = all.filter(x => !missF || x.f === missF).sort((a, b) => wt[a.f + a.t] - wt[b.f + b.t]);
+    let t = '';
+    return `<main><div class="head"><button data-go="log">戻る</button><b>過去問道場の解き直し</b></div>
+      <p style="margin-top:16px">直近の解答が誤りの肢が${all.reduce((a, x) => a + Math.max(1, x.n.length), 0)}件、問題は${all.length}問です。苦手な細目から並べています。</p>
+      <p class="sub">リンクを開くには電波が必要です。解き直した後に新しいCSVを読み込むと、正解した肢は一覧から消えます。</p>
+      <div class="row">${['', ...fs].map(f => `<button data-miss="${f}" aria-pressed="${missF === f}">${f ? FIELDS[f][0] : 'すべて'}</button>`).join('')}</div>
+      ${list.map(x => { const h = x.f + x.t === t ? '' : `<h2 style="font-size:17px">${esc(x.t)}</h2>`; t = x.f + x.t; return `${h}<a class="lnk" target="_blank" rel="noopener" href="https://fp2-siken.com/kakomon/${encodeURI(x.src)}.html"><span>${esc(x.name)}</span><span class="sub">${x.n.length ? '肢' + esc(x.n.join('・')) : ''}</span></a>`; }).join('')}</main>`;
+  }
+  function render() {
+    clearInterval(timer);
+    if (NAMES[view] && !S.ses[view]) view = 'home';
+    const keep = document.getElementById('data')?.value;
+    app.innerHTML = view === 'home' ? home() : view === 'log' ? log() : view === 'miss' ? miss() : view === 'result' ? result() : view === 'mock' ? mock() : view === 'ox' ? oxView() : quiz(view);
+    if (view === 'log' && keep != null && arm) document.getElementById('data').value = keep;
+    if (view === 'mock') timer = setInterval(tick, 1000);
+  }
+  let lastTick = Date.now();
+  function tick() {
+    const now = Date.now(), dt = (now - lastTick) / 1000; lastTick = now;
+    if (document.hidden || dt > 5) return;                          // 画面を閉じている間は止める
+    const s = S.ses.mock; if (!s) return;
+    s.left = Math.max(0, s.left - dt);
+    const c = document.getElementById('clock'); if (c) c.textContent = clock(s.left);
+    if (Math.floor(s.left) % 10 === 0) save();
+    if (!s.left) finishMock();
+  }
+  function finishMock() {
+    const s = S.ses.mock;
+    for (const it of s.items) { S.rec[it.id] = grade(S.rec[it.id], it.p === BY[it.id].a, false, today()); bump(); }
+    R = {k: 'mock', items: s.items}; delete S.ses.mock; save(); go('result');
+  }
+  const acts = {
+    daily() { S.ses.daily ? go('daily') : start('daily', pickDaily(QS, S.rec, today(), 10, Math.random, rowsNow(), TP)); },
+    ox() { S.ses.ox ? go('ox') : start('ox', pickDaily(OX, S.rec, today(), 20, Math.random, rowsNow(), OXT)); },
+    async ai() {
+      const t = document.getElementById('aitext'), m = document.getElementById('aimsg'); t.value = aiText(); t.hidden = false;
+      try { await navigator.clipboard.writeText(t.value); m.textContent = 'コピーしました。'; } catch { t.select(); m.textContent = '自動でコピーできません。選択された文字を長押ししてコピーしてください。'; }
+    },
+    place() { S.ses.place ? go('place') : start('place', shuffle(pickPerField(QS))); },
+    mock() { lastTick = Date.now(); S.ses.mock ? go('mock') : start('mock', pickPerField(QS), {left: MOCK_SEC}); },
+    next() {
+      const s = S.ses[view];
+      if (s.i < s.items.length - 1) { s.i++; save(); render(); scrollTo(0, 0); return; }
+      R = {k: view, items: s.items}; if (view === 'place') S.placed = true;
+      delete S.ses[view]; save(); go('result');
+    },
+    unsure() { const s = S.ses[view], it = s.items[s.i]; it.u = !it.u; S.rec[it.id] = grade(it.prev, true, it.u, it.d || today()); save(); const y = scrollY; render(); scrollTo(0, y); },
+    prev() { S.ses.mock.i--; save(); render(); scrollTo(0, 0); },
+    mnext() { const s = S.ses.mock; if (s.i === s.items.length - 1) s.list = true; else s.i++; save(); render(); scrollTo(0, 0); },
+    mark() { const s = S.ses.mock, it = s.items[s.i]; it.m = !it.m; save(); render(); },
+    list() { const s = S.ses.mock; s.list = !s.list; arm = ''; save(); render(); scrollTo(0, 0); },
+    finish() { if (arm === 'finish') finishMock(); else { arm = 'finish'; render(); } },
+    async copy() {
+      const t = document.getElementById('data'); t.value = JSON.stringify({...S, ses: {}});
+      try { await navigator.clipboard.writeText(t.value); note = 'コピーしました。'; } catch { t.select(); note = '自動でコピーできません。選択された文字を長押ししてコピーしてください。'; }
+      document.querySelector('p[role=status]').textContent = note;
+    },
+    load() {
+      let o = null; try { o = cleanState(JSON.parse(document.getElementById('data').value)); } catch { }
+      if (!o) { note = '読み込めませんでした。コピーした文字がすべて貼り付けられているか確認してください。'; document.querySelector('p[role=status]').textContent = note; return; }
+      if (arm !== 'load') { arm = 'load'; render(); return; }
+      S = o; save(); arm = ''; render(); document.querySelector('p[role=status]').textContent = '読み込みました。';
+    }
+  };
+  app.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b || b.disabled) return;
+    const d = b.dataset;
+    if (d.go) go(d.go);
+    else if (d.miss != null) { missF = d.miss; render(); }
+    else if (d.act) acts[d.act]();
+    else if (d.field) start('field', shuffle(QS.filter(q => q.f === d.field)));
+    else if (d.jump) { const s = S.ses.mock; s.i = +d.jump; s.list = false; arm = ''; save(); render(); scrollTo(0, 0); }
+    else if (d.pick) {
+      const s = S.ses[view], it = s.items[s.i], y = scrollY; it.p = +d.pick;
+      if (view !== 'mock') { it.prev = S.rec[it.id] || null; it.d = today(); S.rec[it.id] = grade(it.prev, it.p === BY[it.id].a, false, it.d); bump(); }
+      save(); render(); scrollTo(0, y);
+      if (view !== 'mock' && view !== 'ox') document.querySelector('h2[role=status]')?.scrollIntoView({block: 'center'});
+    }
+  });
+  app.addEventListener('change', async e => {
+    if (e.target.id === 'csv' && e.target.files[0]) {
+      const b = await e.target.files[0].arrayBuffer(); let t;
+      try { t = new TextDecoder('utf-8', {fatal: true}).decode(b); } catch { t = new TextDecoder('shift_jis').decode(b); }
+      const p = parseDojo(t);
+      if (!p || !p.list.length) csvMsg = '読み込めませんでした。FP2級の過去問道場から出力した成績のCSVか確認してください。';
+      else { const m = mergeDojo(S.dojo, p.list); S.dojo = m.list; save(); csvMsg = `${m.added}件を追加しました。重複${p.list.length - m.added}件${p.skip ? `、読み取れない行${p.skip}件` : ''}。`; }
+      const y = scrollY; render(); scrollTo(0, y); return;
+    } if (e.target.id === 'exam') { S.exam = e.target.value || null; save(); document.getElementById('data').value = JSON.stringify({...S, ses: {}}); } });
+  document.addEventListener('visibilitychange', () => { lastTick = Date.now(); if (document.hidden) { if (view === 'mock') save(); } else if (view === 'home') render(); });
+  addEventListener('storage', e => { if (e.key === KEY) location.reload(); });   // 別タブで進めた記録を上書きしない
+  render();
+  if ('serviceWorker' in navigator && self.top === self && location.protocol === 'https:' || location.hostname === 'localhost')
+    navigator.serviceWorker?.register('sw.js', {updateViaCache: 'none'}).catch(() => { });
+  navigator.storage?.persist?.().catch(() => { });
+}
