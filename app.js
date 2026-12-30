@@ -131,7 +131,7 @@ function pickPerField(qs, per = 10, calc = [], rnd = Math.random) {
   });
 }
 function cleanState(o) {                                            // 保存データ・バックアップの検査
-  const s = {v: 1, rec: {}, ses: {}, exam: null, placed: false, day: {}, dojo: []};
+  const s = {v: 1, rec: {}, ses: {}, exam: null, placed: false, day: {}, dojo: [], history: []};
   if (!o || typeof o !== 'object' || o.v !== 1 || !o.rec || typeof o.rec !== 'object') return null;
   const D = /^\d{4}-\d\d-\d\d$/;
   for (const [id, r] of Object.entries(o.rec)) if (/^[A-Z]\d+(-\d)?$/.test(id) && r && Number.isInteger(r.n) && Number.isInteger(r.ok))
@@ -145,9 +145,24 @@ function cleanState(o) {                                            // 保存デ
     if (x && Array.isArray(x.items) && x.items.length && x.items.every(i => i && typeof i.id === 'string' && (k === 'ox' || Array.isArray(i.o) && [...i.o].sort().join() === '0,1,2,3')))
       s.ses[k] = {...x, i: Math.min(Math.max(x.i | 0, 0), x.items.length - 1), left: Number.isFinite(x.left) ? x.left : MOCK_SEC};
   }
+  // 解答履歴。pick: 選んだ選択肢(4択は0〜3、一問一答は1=○ 0=×)、未解答はnull。項目がない古い形式も読む
+  if (Array.isArray(o.history)) s.history = o.history.filter(h => h && typeof h.id === 'string' && /^[A-Z]\d+(-\d)?$/.test(h.id) && typeof h.at === 'string' && Number.isFinite(Date.parse(h.at)) && typeof h.ok === 'boolean')
+    .map(h => ({id: h.id, at: h.at, ok: h.ok, unsure: !!h.unsure, mode: typeof h.mode === 'string' ? h.mode : '', first: !!h.first, ...([0, 1, 2, 3, null].includes(h.pick) ? {pick: h.pick} : {})}));
   return s;
 }
-if (typeof module !== 'undefined') module.exports = {grade, pickDaily, pickPerField, cleanState, addDays, daysTo, fieldStat, FIELDS, makeOX, parseDojo, mergeDojo, collect, known, weakTopics, rate, dojoMiss};
+// 解答履歴のCSV。日時は端末の時刻(日本時間)で書く
+function historyCsv(history, by, topicOf, names) {
+  const cell = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  const say = (q, p) => !q || p == null ? '' : q.ox ? (p ? '○' : '×') : q.c[p]?.[0] ?? '';
+  const rows = [['日付', '時刻', '問題番号', '分野', '細目', '形式', 'モード', '結果', '自信なし', '初回', '選んだ答え', '正しい答え', '問題']];
+  for (const h of history) {
+    const d = new Date(h.at), q = by[h.id];
+    rows.push([dayStr(d), `${pad(d.getHours())}:${pad(d.getMinutes())}`, h.id, FIELDS[h.id[0]]?.[0], topicOf(h.id), h.id.includes('-') ? '一問一答' : '4択', names[h.mode] || h.mode,
+      h.ok ? '正解' : h.pick === null ? '未解答' : '不正解', h.unsure ? 'はい' : '', h.first ? 'はい' : '', say(q, h.pick), say(q, q?.a), q ? (q.t || q.q).replace(/\s+/g, ' ') : '(廃止した問題)']);
+  }
+  return '\uFEFF' + rows.map(x => x.map(cell).join(',')).join('\r\n');
+}
+if (typeof module !== 'undefined') module.exports = {grade, pickDaily, pickPerField, cleanState, addDays, daysTo, fieldStat, FIELDS, makeOX, parseDojo, mergeDojo, collect, known, weakTopics, rate, dojoMiss, historyCsv};
 
 // ── 画面 ──
 if (typeof document !== 'undefined') {
@@ -156,12 +171,21 @@ if (typeof document !== 'undefined') {
   const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
   let S, view = 'home', saveOk = true, note = '', timer = null, arm = '';
   try { S = cleanState(JSON.parse(localStorage.getItem(KEY))); } catch { }
-  S ||= {v: 1, rec: {}, ses: {}, exam: null, placed: false, day: {}, dojo: []};
-  for (const k in S.ses) {                                          // 更新で消えた問題を外す
+  S ||= {v: 1, rec: {}, ses: {}, exam: null, placed: false, day: {}, dojo: [], history: []};
+  const prune = S => { for (const k in S.ses) {                                          // 更新で消えた問題を外す
     S.ses[k].items = S.ses[k].items.filter(i => BY[i.id]);
     if (!S.ses[k].items.length) delete S.ses[k]; else S.ses[k].i = Math.min(S.ses[k].i, S.ses[k].items.length - 1);
-  }
+  } return S; };
+  prune(S);
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); saveOk = true; } catch { saveOk = false; } };
+  const record = (it, mode) => {                                    // gradeより先に呼ぶ(初回かどうかを見るため)
+    it.h = new Date().toISOString();
+    S.history.push({id: it.id, at: it.h, ok: it.p === BY[it.id].a, unsure: false, mode, first: !S.rec[it.id], pick: it.p ?? null});
+  };
+  const download = (name, text, type) => {
+    const url = URL.createObjectURL(new Blob([text], {type})), l = document.createElement('a');
+    l.href = url; l.download = name; document.body.append(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000);
+  };
   const bump = () => { const t = today(); S.day = S.day.d === t ? {d: t, n: S.day.n + 1} : {d: t, n: 1}; };
   const NAMES = {daily: '今日の10問', field: '分野別', place: '腕試し', mock: '模擬試験', ox: '一問一答'};
   const OXT = Object.fromEntries(OX.map(q => [q.id, TP[q.id.split('-')[0]]]));
@@ -250,7 +274,12 @@ if (typeof document !== 'undefined') {
       <label class="file"><input type="file" id="csv">CSVを選ぶ</label><p id="csvmsg" role="alert">${esc(csvMsg)}</p>${dojoMiss(S.dojo).length ? `<button class="go" data-go="miss">間違えた問題を解き直す(${dojoMiss(S.dojo).length}問)</button>` : ""}
       <h2>AIに相談する</h2><p class="sub">成績のまとめと相談文をコピーして、ClaudeやGPTに貼り付けてください。</p>
       <button class="go" data-act="ai">相談用のまとめをコピー</button><textarea id="aitext" aria-label="相談用のまとめ" readonly hidden></textarea><p id="aimsg" role="alert"></p>
-      <h2>バックアップ</h2><p class="sub">記録はこのスマホの中だけにあります。機種変更や、ブラウザのデータを消す前に、下の文字をコピーしてメモなどに保存してください。</p>
+      <h2>解答履歴</h2><p class="sub">${S.history.length ? `${S.history.length}件を記録しています。` : 'これから解く問題を1問ずつ記録します。'}日時、選んだ答え、初回かどうかが入ったCSVです。ClaudeやGPTに添付して分析できます。</p>
+      <button data-act="exportcsv" ${S.history.length ? '' : 'disabled'}>解答履歴をCSVで保存</button>
+      <h2>バックアップ</h2><p class="sub">記録はこのスマホの中だけにあります。機種変更や、ブラウザのデータを消す前に、ファイルに保存してください。</p>
+      <div class="row"><button class="go" data-act="exportjson">バックアップをファイルに保存</button></div>
+      <label class="file"><input type="file" id="jsonfile">保存したファイルから復元</label>
+      <p class="sub" style="margin-top:14px">文字でコピーして移すこともできます。</p>
       <textarea id="data" aria-label="バックアップデータ" spellcheck="false">${esc(JSON.stringify({...S, ses: {}}))}</textarea>
       <div class="row"><button data-act="copy">コピー</button><button data-act="load">${arm === 'load' ? 'もう一度押すと上書きします' : '貼り付けた記録を読み込む'}</button></div>
       <p role="status">${esc(note)}</p></main>`;
@@ -297,10 +326,12 @@ if (typeof document !== 'undefined') {
   }
   function finishMock() {
     const s = S.ses.mock;
-    for (const it of s.items) { S.rec[it.id] = grade(S.rec[it.id], it.p === BY[it.id].a, false, today()); bump(); }
+    for (const it of s.items) { record(it, 'mock'); S.rec[it.id] = grade(S.rec[it.id], it.p === BY[it.id].a, false, today()); bump(); }
     R = {k: 'mock', items: s.items}; delete S.ses.mock; save(); go('result');
   }
   const acts = {
+    exportcsv() { download(`fp2-history-${today()}.csv`, historyCsv(S.history, BY, id => TP[id.split('-')[0]], NAMES), 'text/csv;charset=utf-8'); },
+    exportjson() { download(`fp2-backup-${today()}.json`, JSON.stringify(S), 'application/json'); },
     daily() { S.ses.daily ? go('daily') : start('daily', pickDaily(QS, S.rec, today(), 10, Math.random, rowsNow(), TP, window.NO_OX)); },
     ox() { S.ses.ox ? go('ox') : start('ox', pickDaily(OX, S.rec, today(), 20, Math.random, rowsNow(), OXT)); },
     async ai() {
@@ -315,13 +346,14 @@ if (typeof document !== 'undefined') {
       R = {k: view, items: s.items}; if (view === 'place') S.placed = true;
       delete S.ses[view]; save(); go('result');
     },
-    unsure() { const s = S.ses[view], it = s.items[s.i]; it.u = !it.u; S.rec[it.id] = grade(it.prev, true, it.u, it.d || today()); save(); const y = scrollY; render(); scrollTo(0, y); },
+    unsure() { const s = S.ses[view], it = s.items[s.i]; it.u = !it.u; const h = S.history.findLast(h => h.id === it.id && h.at === it.h); if (h) h.unsure = it.u; S.rec[it.id] = grade(it.prev, true, it.u, it.d || today()); save(); const y = scrollY; render(); scrollTo(0, y); },
     prev() { S.ses.mock.i--; save(); render(); scrollTo(0, 0); },
     mnext() { const s = S.ses.mock; if (s.i === s.items.length - 1) s.list = true; else s.i++; save(); render(); scrollTo(0, 0); },
     mark() { const s = S.ses.mock, it = s.items[s.i]; it.m = !it.m; save(); render(); },
     list() { const s = S.ses.mock; s.list = !s.list; arm = ''; save(); render(); scrollTo(0, 0); },
     finish() { if (arm === 'finish') finishMock(); else { arm = 'finish'; render(); } },
     async copy() {
+      if (arm) { arm = ''; note = ''; render(); }
       const t = document.getElementById('data'); t.value = JSON.stringify({...S, ses: {}});
       try { await navigator.clipboard.writeText(t.value); note = 'コピーしました。'; } catch { t.select(); note = '自動でコピーできません。選択された文字を長押ししてコピーしてください。'; }
       document.querySelector('p[role=status]').textContent = note;
@@ -330,7 +362,7 @@ if (typeof document !== 'undefined') {
       let o = null; try { o = cleanState(JSON.parse(document.getElementById('data').value)); } catch { }
       if (!o) { note = '読み込めませんでした。コピーした文字がすべて貼り付けられているか確認してください。'; document.querySelector('p[role=status]').textContent = note; return; }
       if (arm !== 'load') { arm = 'load'; render(); return; }
-      S = o; save(); arm = ''; render(); document.querySelector('p[role=status]').textContent = '読み込みました。';
+      S = prune(o); save(); arm = ''; note = ''; csvMsg = ''; render(); document.querySelector('p[role=status]').textContent = '読み込みました。';
     }
   };
   app.addEventListener('click', e => {
@@ -343,12 +375,18 @@ if (typeof document !== 'undefined') {
     else if (d.jump) { const s = S.ses.mock; s.i = +d.jump; s.list = false; arm = ''; save(); render(); scrollTo(0, 0); }
     else if (d.pick) {
       const s = S.ses[view], it = s.items[s.i], y = scrollY; it.p = +d.pick;
-      if (view !== 'mock') { it.prev = S.rec[it.id] || null; it.d = today(); S.rec[it.id] = grade(it.prev, it.p === BY[it.id].a, false, it.d); bump(); }
+      if (view !== 'mock') { record(it, view); it.prev = S.rec[it.id] || null; it.d = today(); S.rec[it.id] = grade(it.prev, it.p === BY[it.id].a, false, it.d); bump(); }
       save(); render(); scrollTo(0, y);
       if (view !== 'mock' && view !== 'ox') document.querySelector('h2[role=status]')?.scrollIntoView({block: 'center'});
     }
   });
   app.addEventListener('change', async e => {
+    if (e.target.id === 'jsonfile' && e.target.files[0]) {
+      let o = null; try { o = cleanState(JSON.parse(await e.target.files[0].text())); } catch { }
+      if (o) { document.getElementById('data').value = JSON.stringify(o); arm = 'load'; note = `${Object.keys(o.rec).length}問分の記録と、解答履歴${o.history.length}件が入っています。今の記録と入れ替えるには「もう一度押すと上書きします」を押してください。`; }
+      else { arm = ''; note = '読み込めませんでした。このアプリで保存したバックアップファイルか確認してください。'; }
+      render(); document.querySelector('p[role=status]').scrollIntoView({block: 'center'}); return;
+    }
     if (e.target.id === 'csv' && e.target.files[0]) {
       const b = await e.target.files[0].arrayBuffer(); let t;
       try { t = new TextDecoder('utf-8', {fatal: true}).decode(b); } catch { t = new TextDecoder('shift_jis').decode(b); }
@@ -356,7 +394,7 @@ if (typeof document !== 'undefined') {
       if (!p || !p.list.length) csvMsg = '読み込めませんでした。FP2級の過去問道場から出力した成績のCSVか確認してください。';
       else { const m = mergeDojo(S.dojo, p.list); S.dojo = m.list; save(); csvMsg = `${m.added}件を追加しました。重複${p.list.length - m.added}件${p.skip ? `、読み取れない行${p.skip}件` : ''}。`; }
       const y = scrollY; render(); scrollTo(0, y); return;
-    } if (e.target.id === 'exam') { S.exam = e.target.value || null; save(); document.getElementById('data').value = JSON.stringify({...S, ses: {}}); } });
+    } if (e.target.id === 'exam') { S.exam = e.target.value || null; save(); if (arm) { arm = ''; note = ''; render(); } document.getElementById('data').value = JSON.stringify({...S, ses: {}}); } });
   document.addEventListener('visibilitychange', () => { lastTick = Date.now(); if (document.hidden) { if (view === 'mock') save(); } else if (view === 'home') render(); });
   addEventListener('storage', e => { if (e.key === KEY) location.reload(); });   // 別タブで進めた記録を上書きしない
   render();
