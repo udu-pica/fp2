@@ -36,6 +36,7 @@ function makeOX(qs, no) {
   });
 }
 // 過去問道場のCSV。1行=[日付, 時刻, 出典, 肢, 正誤, 分野, 細目, 同一行の何件目か]
+// 形式の判別: 「肢番号」の列がないCSVは4択(肢は空にする)。列があれば一問一答で、番号が読めない行は取り込まない
 const DOJO_F = {'ライフプランニングと資金計画': 'L', 'リスク管理': 'R', '金融資産運用': 'F', 'タックスプランニング': 'T', '不動産': 'E', '相続・事業承継': 'S'};
 function csvRows(text) {
   const out = []; let row = [], v = '', quote = false;
@@ -54,60 +55,66 @@ function csvRows(text) {
 function parseDojo(text) {
   const [h, ...rows] = csvRows(text), at = n => (h || []).indexOf(n);
   if (['学習日', '出典', '正誤', '分野'].some(n => at(n) < 0)) return null;
-  const seen = {}, list = []; let skip = 0;
+  const seen = {}, list = [], four = at('肢番号') < 0; let skip = 0;
   for (const x of rows) {
     const d = (x[at('学習日')] || '').replace(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/, (_, y, m, z) => `${y}-${pad(m)}-${pad(z)}`), f = DOJO_F[x[at('分野')]];
     const src = (x[at('出典')] || '').match(/fp2-siken\.com\/kakomon\/([\w]+\/\d+)/)?.[1], ok = {'○': 1, '×': 0}[x[at('正誤')]];
-    if (!/^\d{4}-\d\d-\d\d$/.test(d) || !f || !src || ok == null) { skip++; continue; }
-    const base = [d, x[at('時刻')] || '', src, at('肢番号') < 0 ? '' : x[at('肢番号')], ok, f, x[at('細目')] || ''], k = base.join('|');
+    if (!/^\d{4}-\d\d-\d\d$/.test(d) || !f || !src || ok == null || !four && !/^\d+$/.test(x[at('肢番号')] || '')) { skip++; continue; }
+    const base = [d, x[at('時刻')] || '', src, four ? '' : x[at('肢番号')], ok, f, x[at('細目')] || ''], k = base.join('|');
     seen[k] = (seen[k] || 0) + 1; list.push([...base, seen[k]]);
   }
-  return {list, skip};
+  return {list, skip, m: four ? 'four' : 'ox'};
 }
 function mergeDojo(old, add) {
   const m = new Map(old.map(r => [r.join('|'), r])), n = m.size;
   for (const r of add) m.set(r.join('|'), r);
   return {list: [...m.values()].sort((a, b) => (a[0] + a[1] < b[0] + b[1] ? -1 : a[0] + a[1] > b[0] + b[1] ? 1 : 0)), added: m.size - n};
 }
-// 成績の集計。各問題・各肢の直近の解答を使う。g: 当てずっぽうで正解する確率
+// 成績の集計。各問題・各肢の直近の解答を使う。
+// m: 形式(four=4択 ox=○×)、k: 出どころ(app dojo)、g: 当てずっぽうで正解する確率。4択と○×は、どこでも足さない
+const MIN = {four: 5, ox: 8};
 function collect(qs, ox, topics, rec, dojo) {
-  const rows = [];
-  for (const q of qs) if (rec[q.id]) rows.push({k: 'q', f: q.f, t: topics[q.id], ok: rec[q.id].lastOk ? 1 : 0, g: .25});
-  for (const q of ox) if (rec[q.id]) rows.push({k: 'ox', f: q.f, t: topics[q.id.split('-')[0]], ok: rec[q.id].lastOk ? 1 : 0, g: .5});
+  const rows = [], G = {four: .25, ox: .5}, add = (m, k, f, t, ok) => rows.push({m, k, f, t, ok: ok ? 1 : 0, g: G[m]});
+  for (const q of qs) if (rec[q.id]) add('four', 'app', q.f, topics[q.id], rec[q.id].lastOk);
+  for (const q of ox) if (rec[q.id]) add('ox', 'app', q.f, topics[q.id.split('-')[0]], rec[q.id].lastOk);
   const last = new Map(); for (const r of dojo) last.set(r[2] + '#' + r[3], r);
-  for (const r of last.values()) rows.push({k: 'dojo', f: r[5], t: r[6], ok: r[4], g: r[3] ? .5 : .25});
+  for (const r of last.values()) add(r[3] ? 'ox' : 'four', 'dojo', r[5], r[6], r[4]);
   return rows;
 }
-const rate = (rows, k) => { const x = k ? rows.filter(r => r.k === k) : rows; return {n: x.length, ok: x.reduce((a, r) => a + r.ok, 0)}; };
-// 推測で当たる分を除いた理解度(0〜1)。件数が少ないうちは0.5寄りに見る
+const rate = rows => ({n: rows.length, ok: rows.reduce((a, r) => a + r.ok, 0)});
+// 出題の配分に使う理解度。4択は4択の成績で決め、件数が足りないときだけ○×で代える(足さない)
+function level(rows, m) {
+  const own = rows.filter(r => r.m === m);
+  return known(m === 'four' && own.length < MIN.four ? rows.filter(r => r.m === 'ox') : own);
+}
+// 推測で当たる分を除いた理解度(0〜1)。1つの形式の行だけを渡す。件数が少ないうちは0.5寄りに見る
 function known(rows) {
   if (!rows.length) return .5;
-  const g = {}; for (const r of rows) (g[r.g] ||= []).push(r.ok);
-  let s = 0; for (const k in g) { const x = g[k], p = x.reduce((a, b) => a + b, 0) / x.length; s += Math.max(0, (p - k) / (1 - k)) * x.length; }
-  return (s + .5 * 4) / (rows.length + 4);
+  const {n, ok} = rate(rows), g = rows[0].g;
+  return (Math.max(0, (ok / n - g) / (1 - g)) * n + .5 * 4) / (n + 4);
 }
 // 過去問道場で直近が誤答の肢を、問題ページごとにまとめる
 function dojoMiss(dojo) {
   const last = new Map(), page = new Map();
   for (const r of dojo) last.set(r[2] + '#' + r[3], r);
   for (const r of last.values()) if (!r[4]) {
-    const m = r[2].match(/^(\d{4})_(\d{1,2})\/(\d+)$/), x = page.get(r[2]) || {src: r[2], f: r[5], t: r[6], name: m ? `${m[1]}年${+m[2]}月 問${+m[3]}` : r[2], n: []};
-    if (r[3]) x.n.push(r[3]); page.set(r[2], x);
+    const m = r[2].match(/^(\d{4})_(\d{1,2})\/(\d+)$/), x = page.get(r[2]) || {src: r[2], f: r[5], t: r[6], name: m ? `${m[1]}年${+m[2]}月 問${+m[3]}` : r[2], n: [], four: false};
+    if (r[3]) x.n.push(r[3]); else x.four = true; page.set(r[2], x);
   }
   return [...page.values()].map(x => ({...x, n: x.n.sort()}));
 }
-function weakTopics(rows, min = 4) {
-  const m = {}; for (const r of rows) (m[r.f + '|' + r.t] ||= []).push(r);
-  return Object.entries(m).filter(([, x]) => x.length >= min).map(([k, x]) => ({f: k[0], t: k.slice(2), known: known(x), ...rate(x)})).sort((a, b) => a.known - b.known);
+function weakTopics(rows, m, min = MIN[m]) {
+  const t = {}; for (const r of rows) if (r.m === m) (t[r.f + '|' + r.t] ||= []).push(r);
+  return Object.entries(t).filter(([, x]) => x.length >= min).map(([k, x]) => ({f: k[0], t: k.slice(2), known: known(x), ...rate(x)})).sort((a, b) => a.known - b.known);
 }
-function pickDaily(qs, rec, today, size = 10, rnd = Math.random, rows = null, topicOf = {}, calc = []) {
+function pickDaily(qs, rec, today, size = 10, rnd = Math.random, rows = null, topicOf = {}, calc = [], m = 'four') {
   const due = qs.filter(q => rec[q.id]?.due && rec[q.id].due <= today).sort((a, b) => rec[a.id].due < rec[b.id].due ? -1 : 1);
   const fresh = shuffle(qs.filter(q => !rec[q.id]), rnd);
   const out = due.slice(0, size - Math.min(3, fresh.length));      // 新しい問題も最低3問
   const cnt = {}, w = {};
-  for (const f in FIELDS) { const s = fieldStat(qs, rec, f); w[f] = 1 + 3 * (rows ? 1 - known(rows.filter(r => r.f === f)) : s.done >= 3 ? 1 - s.ok / s.done : .5); cnt[f] = 0; }
+  for (const f in FIELDS) { const s = fieldStat(qs, rec, f); w[f] = 1 + 3 * (rows ? 1 - level(rows.filter(r => r.f === f), m) : s.done >= 3 ? 1 - s.ok / s.done : .5); cnt[f] = 0; }
   if (rows) {                                                       // 同じ分野なら、苦手な細目を先に
-    const tk = {}, pri = q => (tk[q.f + topicOf[q.id]] ??= known(rows.filter(r => r.f === q.f && r.t === topicOf[q.id])));
+    const tk = {}, pri = q => (tk[q.f + topicOf[q.id]] ??= level(rows.filter(r => r.f === q.f && r.t === topicOf[q.id]), m));
     const o = new Map(fresh.map(q => [q, pri(q) + rnd() * .4])); fresh.sort((a, b) => o.get(a) - o.get(b));
   }
   while (out.length < size && fresh.length) {                       // 弱い分野ほど多く
@@ -162,7 +169,7 @@ function historyCsv(history, by, topicOf, names) {
   }
   return '\uFEFF' + rows.map(x => x.map(cell).join(',')).join('\r\n');
 }
-if (typeof module !== 'undefined') module.exports = {grade, pickDaily, pickPerField, cleanState, addDays, daysTo, fieldStat, FIELDS, makeOX, parseDojo, mergeDojo, collect, known, weakTopics, rate, dojoMiss, historyCsv};
+if (typeof module !== 'undefined') module.exports = {grade, pickDaily, pickPerField, cleanState, addDays, daysTo, fieldStat, FIELDS, makeOX, parseDojo, mergeDojo, collect, known, level, weakTopics, rate, dojoMiss, historyCsv};
 
 // ── 画面 ──
 if (typeof document !== 'undefined') {
@@ -189,7 +196,8 @@ if (typeof document !== 'undefined') {
   const bump = () => { const t = today(); S.day = S.day.d === t ? {d: t, n: S.day.n + 1} : {d: t, n: 1}; };
   const NAMES = {daily: '今日の10問', field: '分野別', place: '腕試し', mock: '模擬試験', ox: '一問一答'};
   const OXT = Object.fromEntries(OX.map(q => [q.id, TP[q.id.split('-')[0]]]));
-  const rowsNow = () => collect(QS, OX, TP, S.rec, S.dojo), pct = x => x.n ? Math.round(x.ok / x.n * 100) + '%' : '―';
+  const rowsNow = () => collect(QS, OX, TP, S.rec, S.dojo), pct = x => x.n ? Math.round(x.ok / x.n * 100) + '%' : '―', MN = {four: '4択', ox: '○×(一問一答)'};
+  const weakOf = (rows, m) => weakTopics(rows, m).filter(w => w.known < .7), dojoN = m => S.dojo.filter(r => !r[3] === (m === 'four')).length;
   const start = (k, qs, extra = {}) => {
     S.ses[k] = {i: 0, items: qs.map(q => (q.ox ? {id: q.id} : {id: q.id, o: shuffle([0, 1, 2, 3])})), ...extra};
     save(); go(k);
@@ -263,14 +271,17 @@ if (typeof document !== 'undefined') {
       <div class="foot"><div><button class="go" data-go="home">ホームへ</button></div></div>`;
   }
   function log() {
-    const r = Object.entries(S.rec).filter(([id]) => BY[id]).map(x => x[1]), n = r.reduce((a, x) => a + x.n, 0), wait = r.filter(x => x.due).length, rows = rowsNow(), weak = weakTopics(rows).slice(0, 6);
+    const r = Object.entries(S.rec).filter(([id]) => BY[id]).map(x => x[1]), n = r.reduce((a, x) => a + x.n, 0), wait = r.filter(x => x.due).length, rows = rowsNow();
+    const table = m => `<h3>${MN[m]}</h3><table><thead><tr><th>分野</th><th>アプリ</th><th>過去問道場</th><th>正答率</th></tr></thead><tbody>${Object.keys(FIELDS).map(f => { const x = rows.filter(r => r.f === f && r.m === m), t = rate(x), c = k => { const s = rate(x.filter(r => r.k === k)); return s.n ? `${s.ok}/${s.n}` : '―'; }; return `<tr><td>${FIELDS[f][0]}</td><td>${c('app')}</td><td>${c('dojo')}</td><td class="num">${t.n >= MIN[m] ? pct(t) : '不足'}</td></tr>`; }).join('')}</tbody></table>`;
+    const weakList = m => { const w = weakOf(rows, m).slice(0, 5); return `<h3>${MN[m]}</h3>${w.length ? w.map(w => `<div style="--c:${FIELDS[w.f][1]};margin:12px 0">${esc(w.t)} <span class="num">${w.ok}/${w.n}</span><div class="bar"><i style="width:${w.ok / w.n * 100}%"></i></div></div>`).join('') : `<p class="sub">${weakTopics(rows, m).length ? '目立って弱い細目はありません。' : `まだ判断できません。同じ細目を${MIN[m]}件以上解くと表示します。`}</p>`}`; };
     return `<main><div class="head"><button data-go="home">戻る</button><b>記録</b></div>
       <h2>受検日</h2><input type="date" id="exam" aria-label="受検日" value="${S.exam || ''}"><p class="sub" style="margin-top:8px">2027年は2月1日〜28日、3月1日〜24日に受検できます。</p>
-      <h2>成績の一覧</h2><p class="sub">各問題の直近の解答による正答率です。○×は勘でも半分当たるため、4択の数字とは直接比べられません。</p>
-      <table><thead><tr><th>分野</th><th>4択</th><th>一問一答</th><th>過去問道場</th></tr></thead><tbody>${Object.keys(FIELDS).map(f => { const x = rows.filter(r => r.f === f); return `<tr><td>${FIELDS[f][0]}</td>${['q', 'ox', 'dojo'].map(k => `<td class="num">${pct(rate(x, k))}</td>`).join('')}</tr>`; }).join('')}</tbody></table>
-      ${weak.length ? `<h2>優先して復習したい細目</h2>${weak.map(w => `<div style="--c:${FIELDS[w.f][1]};margin:12px 0">${esc(w.t)} <span class="num">${w.ok}/${w.n}</span><div class="bar"><i style="width:${w.ok / w.n * 100}%"></i></div></div>`).join('')}<p class="sub">4件以上の解答があるものから、勘で当たる分と件数の少なさを考慮して選んでいます。</p>` : ''}
+      <h2>成績の一覧</h2><p class="sub">各問題の直近の解答による成績です。○×は勘でも半分当たるため、4択とは足さず、別々に集計します。「不足」は件数が少なく、まだ判断できない分野です。</p>
+      ${table('four')}${table('ox')}
+      <h2>弱い細目</h2><p class="sub">4択は${MIN.four}件、○×は${MIN.ox}件以上の解答があるものから、勘で当たる分を除いて選びます。○×でも弱ければ知識の不足、○×はできて4択だけ弱ければ、選択肢の比較や計算の練習不足が考えられます。</p>
+      ${weakList('four')}${weakList('ox')}
       <p>アプリでのべ${n}問に解答、復習待ち${wait}問</p>
-      <h2>過去問道場のCSV</h2><p class="sub">${S.dojo.length ? `${S.dojo.length}件を取り込み済み(${S.dojo[0][0]}〜${S.dojo.at(-1)[0]})。` : ''}新しいCSVを選ぶと、増えた分だけ追加されます。内容は端末の外に送られません。</p>
+      <h2>過去問道場のCSV</h2><p class="sub">${S.dojo.length ? `${S.dojo.length}件を取り込み済み(4択${dojoN('four')}件、○×${dojoN('ox')}件、${S.dojo[0][0]}〜${S.dojo.at(-1)[0]})。` : ''}4択と一問一答のCSVを、それぞれ選んでください。形式は自動で見分け、増えた分だけ追加します。内容は端末の外に送られません。</p>
       <label class="file"><input type="file" id="csv">CSVを選ぶ</label><p id="csvmsg" role="alert">${esc(csvMsg)}</p>${dojoMiss(S.dojo).length ? `<button class="go" data-go="miss">間違えた問題を解き直す(${dojoMiss(S.dojo).length}問)</button>` : ""}
       <h2>AIに相談する</h2><p class="sub">成績のまとめと相談文をコピーして、ClaudeやGPTに貼り付けてください。</p>
       <button class="go" data-act="ai">相談用のまとめをコピー</button><textarea id="aitext" aria-label="相談用のまとめ" readonly hidden></textarea><p id="aimsg" role="alert"></p>
@@ -287,24 +298,27 @@ if (typeof document !== 'undefined') {
 
   let csvMsg = '';
   function aiText() {
-    const rows = rowsNow(), c = (x, k) => { const s = rate(x, k); return s.n ? `${s.ok}/${s.n}(${pct(s)})` : '―'; }, fw = weakTopics(rows);
-    const days = {}; for (const r of S.dojo) { const d = days[r[0]] ||= [0, 0]; d[0]++; d[1] += r[4]; }
+    const rows = rowsNow(), fr = x => { const s = rate(x); return s.n ? `${s.ok}/${s.n}` : 'なし'; };
+    const byField = m => Object.keys(FIELDS).map(f => { const x = rows.filter(r => r.f === f && r.m === m), t = rate(x); return `${FIELDS[f][0]}:${t.n ? `${t.ok}/${t.n}(${t.n >= MIN[m] ? pct(t) : 'データ不足'}) 内訳 アプリ${fr(x.filter(r => r.k === 'app'))}|過去問道場${fr(x.filter(r => r.k === 'dojo'))}` : '解答なし'}`; });
+    const weak = m => { const w = weakOf(rows, m).slice(0, 6); return w.length ? w.map(w => `${FIELDS[w.f][0]}>${w.t}:${w.ok}/${w.n}(${pct(w)})`) : ['該当なし(解答の件数が足りない場合を含む)']; };
+    const daysOf = m => { const d = {}; for (const r of S.dojo) if (!r[3] === (m === 'four')) { const x = d[r[0]] ||= [0, 0]; x[0]++; x[1] += r[4]; } return Object.entries(d).slice(-7).map(([d, x]) => `${d}:${x[1]}/${x[0]}(${Math.round(x[1] / x[0] * 100)}%)`); };
     return ['FP2級 学科試験の学習状況です。', `作成日:${today()}`, `受検予定日:${S.exam ? `${S.exam}(あと${daysTo(today(), S.exam)}日)` : '未定(2027年2月または3月)'}`, '法令基準日:2026年4月1日', '合格基準:四答択一60問中36問', '',
-      '【分野別(各問題の直近の解答)】', '分野:アプリ4択/アプリ一問一答/過去問道場', ...Object.keys(FIELDS).map(f => { const x = rows.filter(r => r.f === f); return `${FIELDS[f][0]}:${c(x, 'q')}/${c(x, 'ox')}/${c(x, 'dojo')}`; }),
-      '※○×の一問一答は、勘でも約50%正解します。', '', '【優先して復習したい細目】', ...(fw.length ? fw.slice(0, 8).map(w => `${FIELDS[w.f][0]}>${w.t}:${w.ok}/${w.n}`) : ['データ不足']), '',
-      ...(S.dojo.length ? ['【過去問道場の学習日(解答数、正答率)】', ...Object.entries(days).slice(-10).map(([d, x]) => `${d}:${x[0]}件、${Math.round(x[1] / x[0] * 100)}%`), ''] : []),
-      `アプリの復習待ち:${Object.entries(S.rec).filter(([id, x]) => BY[id] && x.due).length}問`, '', '【相談したいこと】', '学習時間は1日30分〜1時間です。優先すべき細目と理由、次の1週間の計画を提案してください。件数が少ない項目は、判断の確かさも教えてください。'].join('\n');
+      '※4択と○×(一問一答)は別の指標です。足したり、正答率を直接比べたりしないでください。勘で当たる割合は、4択が約25%、○×が約50%です。', '',
+      ...['four', 'ox'].flatMap(m => [`【${MN[m]} 分野別(各問題の直近の解答)】`, ...byField(m), '', `【${MN[m]} 弱い細目(${MIN[m]}件以上)】`, ...weak(m), '']),
+      ...['four', 'ox'].flatMap(m => daysOf(m).length ? [`【過去問道場 ${MN[m]} 学習日別(すべての解答)】`, ...daysOf(m), ''] : []),
+      `アプリの復習待ち:${Object.entries(S.rec).filter(([id, x]) => BY[id] && x.due).length}問`, '', '【相談したいこと】', '学習時間は1日30分〜1時間です。4択と○×を分けて読み、知識不足か、4択での練習不足かを見分けたうえで、優先すべき細目と理由、次の1週間の計画を提案してください。件数が少ない項目は、判断の確かさも教えてください。'].join('\n');
   }
   let missF = '';
   function miss() {
-    const all = dojoMiss(S.dojo), wt = Object.fromEntries(weakTopics(rowsNow(), 1).map((w, i) => [w.f + w.t, i]));
-    const fs = Object.keys(FIELDS).filter(f => all.some(x => x.f === f)), list = all.filter(x => !missF || x.f === missF).sort((a, b) => wt[a.f + a.t] - wt[b.f + b.t]);
+    const all = dojoMiss(S.dojo), rows = rowsNow(), wt = {};
+    for (const m of ['four', 'ox']) for (const w of weakTopics(rows, m, 1)) wt[w.f + w.t] = Math.min(wt[w.f + w.t] ?? 1, w.known);   // 弱い方の形式で並べる
+    const fs = Object.keys(FIELDS).filter(f => all.some(x => x.f === f)), list = all.filter(x => !missF || x.f === missF).sort((a, b) => wt[a.f + a.t] - wt[b.f + b.t] || (a.f + a.t < b.f + b.t ? -1 : a.f + a.t > b.f + b.t ? 1 : 0));
     let t = '';
     return `<main><div class="head"><button data-go="log">戻る</button><b>過去問道場の解き直し</b></div>
-      <p style="margin-top:16px">直近の解答が誤りの肢が${all.reduce((a, x) => a + Math.max(1, x.n.length), 0)}件、問題は${all.length}問です。苦手な細目から並べています。</p>
-      <p class="sub">リンクを開くには電波が必要です。解き直した後に新しいCSVを読み込むと、正解した肢は一覧から消えます。</p>
+      <p style="margin-top:16px">直近の解答が誤りだったのは、4択が${all.filter(x => x.four).length}問、一問一答の肢が${all.reduce((a, x) => a + x.n.length, 0)}件です。苦手な細目から並べています。</p>
+      <p class="sub">リンクを開くには電波が必要です。解き直した後に新しいCSVを読み込むと、正解した分は一覧から消えます。</p>
       <div class="row">${['', ...fs].map(f => `<button data-miss="${f}" aria-pressed="${missF === f}">${f ? FIELDS[f][0] : 'すべて'}</button>`).join('')}</div>
-      ${list.map(x => { const h = x.f + x.t === t ? '' : `<h2 style="font-size:17px">${esc(x.t)}</h2>`; t = x.f + x.t; return `${h}<a class="lnk" target="_blank" rel="noopener" href="https://fp2-siken.com/kakomon/${encodeURI(x.src)}.html"><span>${esc(x.name)}</span><span class="sub">${x.n.length ? '肢' + esc(x.n.join('・')) : ''}</span></a>`; }).join('')}</main>`;
+      ${list.map(x => { const h = x.f + x.t === t ? '' : `<h2 style="font-size:17px">${esc(x.t)}</h2>`; t = x.f + x.t; return `${h}<a class="lnk" target="_blank" rel="noopener" href="https://fp2-siken.com/kakomon/${encodeURI(x.src)}.html"><span>${esc(x.name)}</span><span class="sub">${[x.four ? '4択' : '', x.n.length ? '肢' + esc(x.n.join('・')) : ''].filter(Boolean).join('、')}</span></a>`; }).join('')}</main>`;
   }
   function render() {
     clearInterval(timer);
@@ -333,7 +347,7 @@ if (typeof document !== 'undefined') {
     exportcsv() { download(`fp2-history-${today()}.csv`, historyCsv(S.history, BY, id => TP[id.split('-')[0]], NAMES), 'text/csv;charset=utf-8'); },
     exportjson() { download(`fp2-backup-${today()}.json`, JSON.stringify(S), 'application/json'); },
     daily() { S.ses.daily ? go('daily') : start('daily', pickDaily(QS, S.rec, today(), 10, Math.random, rowsNow(), TP, window.NO_OX)); },
-    ox() { S.ses.ox ? go('ox') : start('ox', pickDaily(OX, S.rec, today(), 20, Math.random, rowsNow(), OXT)); },
+    ox() { S.ses.ox ? go('ox') : start('ox', pickDaily(OX, S.rec, today(), 20, Math.random, rowsNow(), OXT, [], 'ox')); },
     async ai() {
       const t = document.getElementById('aitext'), m = document.getElementById('aimsg'); t.value = aiText(); t.hidden = false;
       try { await navigator.clipboard.writeText(t.value); m.textContent = 'コピーしました。'; } catch { t.select(); m.textContent = '自動でコピーできません。選択された文字を長押ししてコピーしてください。'; }
@@ -392,7 +406,7 @@ if (typeof document !== 'undefined') {
       try { t = new TextDecoder('utf-8', {fatal: true}).decode(b); } catch { t = new TextDecoder('shift_jis').decode(b); }
       const p = parseDojo(t);
       if (!p || !p.list.length) csvMsg = '読み込めませんでした。FP2級の過去問道場から出力した成績のCSVか確認してください。';
-      else { const m = mergeDojo(S.dojo, p.list); S.dojo = m.list; save(); csvMsg = `${m.added}件を追加しました。重複${p.list.length - m.added}件${p.skip ? `、読み取れない行${p.skip}件` : ''}。`; }
+      else { const m = mergeDojo(S.dojo, p.list); S.dojo = m.list; save(); csvMsg = `${MN[p.m]}のCSVです。${m.added}件を追加しました。重複${p.list.length - m.added}件${p.skip ? `、読み取れない行${p.skip}件` : ''}。`; }
       const y = scrollY; render(); scrollTo(0, y); return;
     } if (e.target.id === 'exam') { S.exam = e.target.value || null; save(); if (arm) { arm = ''; note = ''; render(); } document.getElementById('data').value = JSON.stringify({...S, ses: {}}); } });
   document.addEventListener('visibilitychange', () => { lastTick = Date.now(); if (document.hidden) { if (view === 'mock') save(); } else if (view === 'home') render(); });

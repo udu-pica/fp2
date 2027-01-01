@@ -1,5 +1,5 @@
 // 問題や画面を更新したら VERSION を変える(fp2-年-月-日-番号)。同じ場所にある別アプリの保存分は消さない
-const VERSION = 'fp2-2026-12-30-1';
+const VERSION = 'fp2-2027-01-01-1';
 const FILES = ['./', './index.html', './app.js', './questions.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
