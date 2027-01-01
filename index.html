@@ -40,6 +40,8 @@ p{margin:0 0 10px}.sub{color:var(--sub);font-size:14px}
 .score{font-size:52px;font-weight:700;line-height:1.1;margin:20px 0 4px}
 main>h3{font-size:17px;margin:20px 0 4px}table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:9px 4px;border-bottom:1px solid var(--line);text-align:right}th:first-child,td:first-child{text-align:left}th{color:var(--sub);font-weight:400}
 .file{display:block;position:relative;text-align:center;border:1px solid var(--line);border-radius:10px;padding:12px;cursor:pointer}.file input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}.file:focus-within{outline:3px solid var(--go)}
+.more{border-block:1px solid var(--line);margin:0 0 12px;padding:0}.more>summary{font-weight:700;min-height:48px;display:flex;align-items:center;justify-content:space-between}.more>summary::after{content:'開く';font-weight:400;font-size:14px;color:var(--sub)}.more[open]>summary::after{content:'閉じる'}
+.more h4{margin:16px 0 4px;font-size:15px}.more ol,.more ul{margin:0;padding-left:1.4em}.more li{margin:0 0 6px}.more table th,.more table td{text-align:left;vertical-align:top;padding:8px 8px 8px 0}.more details{font-size:15px}.more details p{margin:8px 0 0}
 .lnk{display:flex;justify-content:space-between;align-items:center;min-height:48px;border-bottom:1px solid var(--line);color:inherit}
 .oxb{font-size:34px;line-height:1;min-height:76px;font-weight:700;border:2px solid var(--ink)}[hidden]{display:none!important}
 textarea{width:100%;min-height:110px;font-size:16px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px}
@@ -49,5 +51,5 @@ details{border-bottom:1px solid var(--line);padding:12px 0}summary{cursor:pointe
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style></head><body>
 <div id="app"><div class="hero"><div><h1>今日の10問</h1><p>読み込んでいます</p></div></div></div>
-<script src="questions.js"></script><script src="app.js"></script>
+<script src="questions.js"></script><script src="detail.js"></script><script src="app.js"></script>
 </body></html>

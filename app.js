@@ -233,7 +233,17 @@ if (typeof document !== 'undefined') {
       return `<button class="opt ${cls}" data-pick="${c}" ${open ? 'disabled' : ''}>${tag}${n + 1}. ${esc(t)}${open ? `<small>${esc(why)}</small>` : ''}</button>`;
     }).join('');
   }
-  const explain = q => `<div class="exp"><h3>ポイント</h3><p>${esc(q.e)}</p><p class="sub" style="margin:0">根拠:${esc(q.s)}<br>${q.v === 1 ? '主要な数字は2026年4月1日時点の資料と照合済み' : q.v === 2 ? '計算・理論の問題(法令の数字に左右されません)' : '法令の知識から作成(資料との個別照合はまだ)'}<br>細目:${esc(q.ox ? OXT[q.id] : TP[q.id])}・問題番号 ${q.id}${window.NO_OX.includes(q.id) ? '<br>計算問題。公表されている学科試験では、60問中2〜7問ほどです' : ''}</p></div>`;
+  // くわしい解説。一問一答では元の4択の解説を出す。開閉の状態は次の問題にも引き継ぐ
+  let more = false; try { more = localStorage.getItem('fp2-more') === '1'; } catch { }
+  const firstLine = q => q.q.split('\n')[0];
+  const detail = q => {
+    const d = window.DETAIL?.[q.id.split('-')[0]]; if (!d) return '';
+    const list = (tag, x) => `<${tag}>${x.map(y => `<li>${esc(y)}</li>`).join('')}</${tag}>`;
+    return `<details class="more" ${more ? 'open' : ''}><summary>くわしく</summary><h4>考え方</h4><p>${esc(d.k)}</p>${d.p ? `<h4>${window.NO_OX.includes(q.id) ? '解き方' : '考える順番'}</h4>${list('ol', d.p)}` : ''}
+      ${d.t ? `<h4>整理</h4><table><thead><tr>${d.t[0].map(x => `<th>${esc(x)}</th>`).join('')}</tr></thead><tbody>${d.t.slice(1).map(x => `<tr>${x.map(y => `<td>${esc(y)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : ''}
+      ${d.w ? `<h4>ひっかけ・補足</h4>${list('ul', d.w)}` : ''}${d.r ? `<h4>あわせて確認</h4>${d.r.filter(x => BY[x]).map(x => `<details><summary>${esc(firstLine(BY[x]))}</summary><p>${esc(BY[x].e)}</p></details>`).join('')}` : ''}</details>`;
+  };
+  const explain = q => `<div class="exp"><h3>ポイント</h3><p>${esc(q.e)}</p>${detail(q)}<p class="sub" style="margin:0">根拠:${esc(q.s)}<br>${q.v === 1 ? '主要な数字は2026年4月1日時点の資料と照合済み' : q.v === 2 ? '計算・理論の問題(法令の数字に左右されません)' : '法令の知識から作成(資料との個別照合はまだ)'}<br>細目:${esc(q.ox ? OXT[q.id] : TP[q.id])}・問題番号 ${q.id}${window.NO_OX.includes(q.id) ? '<br>計算問題。公表されている学科試験では、60問中2〜7問ほどです' : ''}</p></div>`;
 
   function oxView() {
     const s = S.ses.ox, it = s.items[s.i], q = BY[it.id], open = it.p != null, good = it.p === q.a;
@@ -410,6 +420,7 @@ if (typeof document !== 'undefined') {
       const y = scrollY; render(); scrollTo(0, y); return;
     } if (e.target.id === 'exam') { S.exam = e.target.value || null; save(); if (arm) { arm = ''; note = ''; render(); } document.getElementById('data').value = JSON.stringify({...S, ses: {}}); } });
   document.addEventListener('visibilitychange', () => { lastTick = Date.now(); if (document.hidden) { if (view === 'mock') save(); } else if (view === 'home') render(); });
+  app.addEventListener('toggle', e => { if (e.target.classList?.contains('more') && e.target.open !== more) { more = e.target.open; try { localStorage.setItem('fp2-more', more ? '1' : '0'); } catch { } } }, true);
   addEventListener('storage', e => { if (e.key === KEY) location.reload(); });   // 別タブで進めた記録を上書きしない
   render();
   if ('serviceWorker' in navigator && self.top === self && location.protocol === 'https:' || location.hostname === 'localhost')
