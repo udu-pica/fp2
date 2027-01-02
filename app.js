@@ -262,7 +262,7 @@ if (typeof document !== 'undefined') {
     return `<main class="note"><div class="head"><button data-act="noteback">${inQuiz ? '問題に戻る' : '一覧へ'}</button>${sym(u[0])}<span class="sub">${x.code}</span></div>
       <h1>${esc(x.name)}</h1><p class="lead">${esc(n.o)}</p>${n.b.map(([h, y]) => `<h2>${esc(h)}</h2>${body(y)}`).join('')}
       <h2>もっと詳しく</h2>${wikiLink(u)}${warn(u)}<p class="sub" style="margin-top:8px">圏外のときは、Kindle版で「${esc(x.name)}」を開いてください。</p>
-      <p class="sub">根拠:${esc(n.s)}<br>2026年4月1日時点の法令に基づく独自のまとめです。</p></main>
+      <p class="sub">根拠:${esc(n.s)}<br>${n.c ? `照合はまだ:${esc(n.c)}<br>` : ''}2026年4月1日時点の法令に基づく独自のまとめです。</p></main>
       ${inQuiz ? '' : `<div class="foot"><div>${nx ? `<button data-note="${nx}">次のノート</button>` : ''}${qs.length ? `<button class="go" data-unit="${u}">${arm === 'unit' ? 'もう一度押すと始めます' : `この単元の4択を解く(${qs.length}問)`}</button>` : ''}</div></div>`}`;
   }
   const explain = q => `<div class="exp"><h3>ポイント</h3><p>${esc(q.e)}</p>${detail(q)}${study(q)}<p class="sub" style="margin:0">根拠:${esc(q.s)}<br>${q.v === 1 ? '主要な数字は2026年4月1日時点の資料と照合済み' : q.v === 2 ? '計算・理論の問題(法令の数字に左右されません)' : '法令の知識から作成(資料との個別照合はまだ)'}<br>細目:${esc(q.ox ? OXT[q.id] : TP[q.id])}・問題番号 ${q.id}${window.NO_OX.includes(q.id) ? '<br>計算問題。公表されている学科試験では、60問中2〜7問ほどです' : ''}</p></div>`;
