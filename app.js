@@ -221,6 +221,7 @@ if (typeof document !== 'undefined') {
       <div class="modes"><button data-act="ox"><span><b>一問一答</b><br><span class="sub">${S.ses.ox ? `${S.ses.ox.items.filter(i => i.p != null).length}/${S.ses.ox.items.length}問まで進んでいます` : '○×で20問ずつ。片手で進められます'}</span></span><span class="num">${OX.filter(q => S.rec[q.id]).length}/${OX.length}</span></button>
       ${S.placed ? '' : `<button data-act="place"><span><b>腕試し(6分野×10問)</b><br><span class="sub">得意・苦手を測り、出題の配分を決めます</span></span><span class="num">${p ? `${p.items.filter(i => i.p != null).length}/${p.items.length}` : '60問'}</span></button>`}
       <button data-act="mock"><span><b>模擬試験</b><br><span class="sub">${m ? '途中から再開できます' : `120分・${PASS}問正解で合格。中断できます`}</span></span><span class="num">${m ? `残り${Math.ceil(m.left / 60)}分` : '60問'}</span></button>
+      <button data-go="notes"><span><b>要点ノート</b><br><span class="sub">単元ごとのまとめ。圏外でも読めます</span></span><span class="num">${Object.keys(window.NOTES).length}単元</span></button>
       <button data-go="log"><span><b>記録・AI相談・CSV読み込み</b></span><span>開く</span></button></div>
       <h2>分野別</h2><div class="fields">${Object.keys(FIELDS).map(f => { const s = fieldStat(QS, S.rec, f); return `<button data-field="${f}">${sym(f)}<span>${FIELDS[f][0]}<br><span class="sub">${s.done}/${s.all}問に解答</span></span><span class="num">${s.done ? Math.round(s.ok / s.done * 100) + '%' : '―'}</span></button>`; }).join('')}</div>
       <p class="sub" style="margin-top:22px">問題は2026年4月1日時点の法令に基づくオリジナルです。2027年5月までの学科試験が対象です。誤りが残っている可能性があるため、迷った点はテキストや公的資料でも確認してください。</p></main>`;
@@ -243,7 +244,28 @@ if (typeof document !== 'undefined') {
       ${d.t ? `<h4>整理</h4><table><thead><tr>${d.t[0].map(x => `<th>${esc(x)}</th>`).join('')}</tr></thead><tbody>${d.t.slice(1).map(x => `<tr>${x.map(y => `<td>${esc(y)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : ''}
       ${d.w ? `<h4>ひっかけ・補足</h4>${list('ul', d.w)}` : ''}${d.r ? `<h4>あわせて確認</h4>${d.r.filter(x => BY[x]).map(x => `<details><summary>${esc(firstLine(BY[x]))}</summary><p>${esc(BY[x].e)}</p></details>`).join('')}` : ''}</details>`;
   };
-  const explain = q => `<div class="exp"><h3>ポイント</h3><p>${esc(q.e)}</p>${detail(q)}<p class="sub" style="margin:0">根拠:${esc(q.s)}<br>${q.v === 1 ? '主要な数字は2026年4月1日時点の資料と照合済み' : q.v === 2 ? '計算・理論の問題(法令の数字に左右されません)' : '法令の知識から作成(資料との個別照合はまだ)'}<br>細目:${esc(q.ox ? OXT[q.id] : TP[q.id])}・問題番号 ${q.id}${window.NO_OX.includes(q.id) ? '<br>計算問題。公表されている学科試験では、60問中2〜7問ほどです' : ''}</p></div>`;
+  // 単元の案内と要点ノート(notes.js)。ノートは圏外でも読め、WikiのリンクとKindle版は必要なときだけ使う
+  const unit = u => { const x = window.UNITS[u[0]], n = +u.slice(1), [name, slug] = x[n + 1]; return {name, code: `${x[0]}-${u.slice(1)}`, url: `https://2.fpwiki.com/fp2wikitoppage/${x[1]}/${slug}/`}; };
+  const unitQs = u => QS.filter(q => window.UNIT_OF[q.id] === u), pairs = Object.keys(window.UNITS).flatMap(f => window.UNITS[f].slice(2).map((_, i) => f + pad(i + 1)));
+  const wikiLink = u => { const x = unit(u); return `<a class="lnk" target="_blank" rel="noopener" href="${x.url}"><span>Wiki ${x.code} ${esc(x.name)}</span><span class="sub">要電波</span></a>`; };
+  const warn = u => window.UNIT_WARN[u] ? `<p class="sub" style="margin-top:8px">注意:${esc(window.UNIT_WARN[u])}</p>` : '';
+  const study = q => { const u = window.UNIT_OF[q.id.split('-')[0]]; return u ? `<div class="study">${window.NOTES[u] ? `<button data-note="${u}">要点ノート:${esc(unit(u).name)}</button>` : ''}${wikiLink(u)}${warn(u)}</div>` : ''; };
+  let noteU = '', noteBack = 'notes', noteY = 0;
+  function notes() {
+    return `<main><div class="head"><button data-go="home">戻る</button><b>要点ノート</b></div>
+      <p class="sub" style="margin-top:14px">ノートは圏外でも読めます。「Wiki」はFP2級Wikiのページで、電波が必要です。圏外で詳しく読むときは、Kindle版で同じ名前の単元を開いてください。</p>
+      ${Object.keys(window.UNITS).map(f => { const us = pairs.filter(u => u[0] === f), n = us.filter(u => window.NOTES[u]).length; return `<details ${n ? 'open' : ''}><summary><b>${FIELDS[f][0]}</b> <span class="sub">${n ? `ノート ${n}/${us.length}` : 'ノートは準備中'}</span></summary>${us.map(u => window.NOTES[u] ? `<button class="lnk" data-note="${u}"><span>${unit(u).code} ${esc(unit(u).name)}</span><span class="sub">読む</span></button>` : wikiLink(u)).join('')}</details>`; }).join('')}</main>`;
+  }
+  function noteView() {
+    const u = noteU, n = window.NOTES[u], x = unit(u), qs = unitQs(u), i = pairs.indexOf(u), nx = pairs.slice(i + 1).find(v => window.NOTES[v]), inQuiz = noteBack !== 'notes';
+    const body = y => y.t ? `<table><thead><tr>${y.t[0].map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${y.t.slice(1).map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : `<ul>${y.map(c => `<li>${esc(c)}</li>`).join('')}</ul>`;
+    return `<main class="note"><div class="head"><button data-act="noteback">${inQuiz ? '問題に戻る' : '一覧へ'}</button>${sym(u[0])}<span class="sub">${x.code}</span></div>
+      <h1>${esc(x.name)}</h1><p class="lead">${esc(n.o)}</p>${n.b.map(([h, y]) => `<h2>${esc(h)}</h2>${body(y)}`).join('')}
+      <h2>もっと詳しく</h2>${wikiLink(u)}${warn(u)}<p class="sub" style="margin-top:8px">圏外のときは、Kindle版で「${esc(x.name)}」を開いてください。</p>
+      <p class="sub">根拠:${esc(n.s)}<br>2026年4月1日時点の法令に基づく独自のまとめです。</p></main>
+      ${inQuiz ? '' : `<div class="foot"><div>${nx ? `<button data-note="${nx}">次のノート</button>` : ''}${qs.length ? `<button class="go" data-unit="${u}">${arm === 'unit' ? 'もう一度押すと始めます' : `この単元の4択を解く(${qs.length}問)`}</button>` : ''}</div></div>`}`;
+  }
+  const explain = q => `<div class="exp"><h3>ポイント</h3><p>${esc(q.e)}</p>${detail(q)}${study(q)}<p class="sub" style="margin:0">根拠:${esc(q.s)}<br>${q.v === 1 ? '主要な数字は2026年4月1日時点の資料と照合済み' : q.v === 2 ? '計算・理論の問題(法令の数字に左右されません)' : '法令の知識から作成(資料との個別照合はまだ)'}<br>細目:${esc(q.ox ? OXT[q.id] : TP[q.id])}・問題番号 ${q.id}${window.NO_OX.includes(q.id) ? '<br>計算問題。公表されている学科試験では、60問中2〜7問ほどです' : ''}</p></div>`;
 
   function oxView() {
     const s = S.ses.ox, it = s.items[s.i], q = BY[it.id], open = it.p != null, good = it.p === q.a;
@@ -334,7 +356,7 @@ if (typeof document !== 'undefined') {
     clearInterval(timer);
     if (NAMES[view] && !S.ses[view]) view = 'home';
     const keep = document.getElementById('data')?.value;
-    app.innerHTML = view === 'home' ? home() : view === 'log' ? log() : view === 'miss' ? miss() : view === 'result' ? result() : view === 'mock' ? mock() : view === 'ox' ? oxView() : quiz(view);
+    app.innerHTML = view === 'home' ? home() : view === 'log' ? log() : view === 'miss' ? miss() : view === 'notes' ? notes() : view === 'note' ? noteView() : view === 'result' ? result() : view === 'mock' ? mock() : view === 'ox' ? oxView() : quiz(view);
     if (view === 'log' && keep != null && arm) document.getElementById('data').value = keep;
     if (view === 'mock') timer = setInterval(tick, 1000);
   }
@@ -354,6 +376,7 @@ if (typeof document !== 'undefined') {
     R = {k: 'mock', items: s.items}; delete S.ses.mock; save(); go('result');
   }
   const acts = {
+    noteback() { const y = noteY; go(noteBack); scrollTo(0, y); },
     exportcsv() { download(`fp2-history-${today()}.csv`, historyCsv(S.history, BY, id => TP[id.split('-')[0]], NAMES), 'text/csv;charset=utf-8'); },
     exportjson() { download(`fp2-backup-${today()}.json`, JSON.stringify(S), 'application/json'); },
     daily() { S.ses.daily ? go('daily') : start('daily', pickDaily(QS, S.rec, today(), 10, Math.random, rowsNow(), TP, window.NO_OX)); },
@@ -393,6 +416,8 @@ if (typeof document !== 'undefined') {
     const b = e.target.closest('button'); if (!b || b.disabled) return;
     const d = b.dataset;
     if (d.go) go(d.go);
+    else if (d.note) { if (view !== 'note') { noteBack = view; noteY = scrollY; } noteU = d.note; go('note'); }
+    else if (d.unit) { if (S.ses.field?.items.some(i => i.p != null) && arm !== 'unit') { const y = scrollY; arm = 'unit'; render(); scrollTo(0, y); } else start('field', shuffle(unitQs(d.unit))); }
     else if (d.miss != null) { missF = d.miss; render(); }
     else if (d.act) acts[d.act]();
     else if (d.field) start('field', shuffle(QS.filter(q => q.f === d.field)));
