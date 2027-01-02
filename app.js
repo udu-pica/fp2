@@ -138,7 +138,7 @@ function pickPerField(qs, per = 10, calc = [], rnd = Math.random) {
   });
 }
 function cleanState(o) {                                            // 保存データ・バックアップの検査
-  const s = {v: 1, rec: {}, ses: {}, exam: null, placed: false, day: {}, dojo: [], history: []};
+  const s = {v: 1, rec: {}, ses: {}, exam: null, placed: false, day: {}, dojo: [], history: [], read: {}};
   if (!o || typeof o !== 'object' || o.v !== 1 || !o.rec || typeof o.rec !== 'object') return null;
   const D = /^\d{4}-\d\d-\d\d$/;
   for (const [id, r] of Object.entries(o.rec)) if (/^[A-Z]\d+(-\d)?$/.test(id) && r && Number.isInteger(r.n) && Number.isInteger(r.ok))
@@ -155,6 +155,8 @@ function cleanState(o) {                                            // 保存デ
   // 解答履歴。pick: 選んだ選択肢(4択は0〜3、一問一答は1=○ 0=×)、未解答はnull。項目がない古い形式も読む
   if (Array.isArray(o.history)) s.history = o.history.filter(h => h && typeof h.id === 'string' && /^[A-Z]\d+(-\d)?$/.test(h.id) && typeof h.at === 'string' && Number.isFinite(Date.parse(h.at)) && typeof h.ok === 'boolean')
     .map(h => ({id: h.id, at: h.at, ok: h.ok, unsure: !!h.unsure, mode: typeof h.mode === 'string' ? h.mode : '', first: !!h.first, ...([0, 1, 2, 3, null].includes(h.pick) ? {pick: h.pick} : {})}));
+  // 要点ノートを開いた記録。単元 → {n: 回数, at: 最後に開いた日時}
+  for (const [u, x] of Object.entries(o.read && typeof o.read === 'object' ? o.read : {})) if (/^[A-Z]\d\d$/.test(u) && x && Number.isInteger(x.n) && x.n > 0 && typeof x.at === 'string' && Number.isFinite(Date.parse(x.at))) s.read[u] = {n: x.n, at: x.at};
   return s;
 }
 // 解答履歴のCSV。日時は端末の時刻(日本時間)で書く
@@ -178,7 +180,7 @@ if (typeof document !== 'undefined') {
   const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
   let S, view = 'home', saveOk = true, note = '', timer = null, arm = '';
   try { S = cleanState(JSON.parse(localStorage.getItem(KEY))); } catch { }
-  S ||= {v: 1, rec: {}, ses: {}, exam: null, placed: false, day: {}, dojo: [], history: []};
+  S ||= {v: 1, rec: {}, ses: {}, exam: null, placed: false, day: {}, dojo: [], history: [], read: {}};
   const prune = S => { for (const k in S.ses) {                                          // 更新で消えた問題を外す
     S.ses[k].items = S.ses[k].items.filter(i => BY[i.id]);
     if (!S.ses[k].items.length) delete S.ses[k]; else S.ses[k].i = Math.min(S.ses[k].i, S.ses[k].items.length - 1);
@@ -221,7 +223,7 @@ if (typeof document !== 'undefined') {
       <div class="modes"><button data-act="ox"><span><b>一問一答</b><br><span class="sub">${S.ses.ox ? `${S.ses.ox.items.filter(i => i.p != null).length}/${S.ses.ox.items.length}問まで進んでいます` : '○×で20問ずつ。片手で進められます'}</span></span><span class="num">${OX.filter(q => S.rec[q.id]).length}/${OX.length}</span></button>
       ${S.placed ? '' : `<button data-act="place"><span><b>腕試し(6分野×10問)</b><br><span class="sub">得意・苦手を測り、出題の配分を決めます</span></span><span class="num">${p ? `${p.items.filter(i => i.p != null).length}/${p.items.length}` : '60問'}</span></button>`}
       <button data-act="mock"><span><b>模擬試験</b><br><span class="sub">${m ? '途中から再開できます' : `120分・${PASS}問正解で合格。中断できます`}</span></span><span class="num">${m ? `残り${Math.ceil(m.left / 60)}分` : '60問'}</span></button>
-      <button data-go="notes"><span><b>要点ノート</b><br><span class="sub">単元ごとのまとめ。圏外でも読めます</span></span><span class="num">${Object.keys(window.NOTES).length}単元</span></button>
+      <button data-go="notes"><span><b>要点ノート</b><br><span class="sub">単元ごとのまとめ。圏外でも読めます</span></span><span class="num">${readN(pairs)}/${Object.keys(window.NOTES).length}単元</span></button>
       <button data-go="log"><span><b>記録・AI相談・CSV読み込み</b></span><span>開く</span></button></div>
       <h2>分野別</h2><div class="fields">${Object.keys(FIELDS).map(f => { const s = fieldStat(QS, S.rec, f); return `<button data-field="${f}">${sym(f)}<span>${FIELDS[f][0]}<br><span class="sub">${s.done}/${s.all}問に解答</span></span><span class="num">${s.done ? Math.round(s.ok / s.done * 100) + '%' : '―'}</span></button>`; }).join('')}</div>
       <p class="sub" style="margin-top:22px">問題は2026年4月1日時点の法令に基づくオリジナルです。2027年5月までの学科試験が対象です。誤りが残っている可能性があるため、迷った点はテキストや公的資料でも確認してください。</p></main>`;
@@ -250,17 +252,22 @@ if (typeof document !== 'undefined') {
   const wikiLink = u => { const x = unit(u); return `<a class="lnk" target="_blank" rel="noopener" href="${x.url}"><span>Wiki ${x.code} ${esc(x.name)}</span><span class="sub">要電波</span></a>`; };
   const warn = u => window.UNIT_WARN[u] ? `<p class="sub" style="margin-top:8px">注意:${esc(window.UNIT_WARN[u])}</p>` : '';
   const study = q => { const u = window.UNIT_OF[q.id.split('-')[0]]; return u ? `<div class="study">${window.NOTES[u] ? `<button data-note="${u}">要点ノート:${esc(unit(u).name)}</button>` : ''}${wikiLink(u)}${warn(u)}</div>` : ''; };
-  let noteU = '', noteBack = 'notes', noteY = 0;
+  let noteU = '', noteBack = 'notes', noteY = 0, notePrev = null;
+  const when = at => { const d = new Date(at), k = dayStr(d), t = today(); return k === t ? `今日 ${d.getHours()}:${pad(d.getMinutes())}` : k === addDays(t, -1) ? '昨日' : `${k.slice(0, 4) === t.slice(0, 4) ? '' : d.getFullYear() + '/'}${d.getMonth() + 1}/${d.getDate()}`; };
+  const openNote = u => { notePrev = S.read[u] || null; S.read[u] = {n: (notePrev?.n || 0) + 1, at: new Date().toISOString()}; save(); noteU = u; go('note'); };
+  const readN = us => us.filter(u => window.NOTES[u] && S.read[u]).length;
   function notes() {
+    const last = pairs.filter(u => window.NOTES[u] && S.read[u]).sort((a, b) => S.read[a].at < S.read[b].at ? 1 : -1)[0];
     return `<main><div class="head"><button data-go="home">戻る</button><b>要点ノート</b></div>
       <p class="sub" style="margin-top:14px">ノートは圏外でも読めます。「Wiki」はFP2級Wikiのページで、電波が必要です。圏外で詳しく読むときは、Kindle版で同じ名前の単元を開いてください。</p>
-      ${Object.keys(window.UNITS).map(f => { const us = pairs.filter(u => u[0] === f), n = us.filter(u => window.NOTES[u]).length; return `<details ${n ? 'open' : ''}><summary><b>${FIELDS[f][0]}</b> <span class="sub">${n ? `ノート ${n}/${us.length}` : 'ノートは準備中'}</span></summary>${us.map(u => window.NOTES[u] ? `<button class="lnk" data-note="${u}"><span>${unit(u).code} ${esc(unit(u).name)}</span><span class="sub">読む</span></button>` : wikiLink(u)).join('')}</details>`; }).join('')}</main>`;
+      ${last ? `<h2>最後に開いたノート</h2><button class="lnk last" data-note="${last}"><span>${unit(last).code} ${esc(unit(last).name)}</span><span class="sub seen">${when(S.read[last].at)}</span></button>` : ''}
+      ${Object.keys(window.UNITS).map(f => { const us = pairs.filter(u => u[0] === f), n = us.filter(u => window.NOTES[u]).length; return `<details ${n ? 'open' : ''}><summary><b>${FIELDS[f][0]}</b> <span class="sub">${n ? `開いた単元 ${readN(us)}/${n}` : 'ノートは準備中'}</span></summary>${us.map(u => window.NOTES[u] ? `<button class="lnk" data-note="${u}"><span>${unit(u).code} ${esc(unit(u).name)}</span><span class="sub seen">${S.read[u] ? `${when(S.read[u].at)}<br>${S.read[u].n}回` : 'まだ'}</span></button>` : wikiLink(u)).join('')}</details>`; }).join('')}</main>`;
   }
   function noteView() {
     const u = noteU, n = window.NOTES[u], x = unit(u), qs = unitQs(u), i = pairs.indexOf(u), nx = pairs.slice(i + 1).find(v => window.NOTES[v]), inQuiz = noteBack !== 'notes';
     const body = y => y.t ? `<table><thead><tr>${y.t[0].map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${y.t.slice(1).map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : `<ul>${y.map(c => `<li>${esc(c)}</li>`).join('')}</ul>`;
     return `<main class="note"><div class="head"><button data-act="noteback">${inQuiz ? '問題に戻る' : '一覧へ'}</button>${sym(u[0])}<span class="sub">${x.code}</span></div>
-      <h1>${esc(x.name)}</h1><p class="lead">${esc(n.o)}</p>${n.b.map(([h, y]) => `<h2>${esc(h)}</h2>${body(y)}`).join('')}
+      <h1>${esc(x.name)}</h1><p class="sub">${notePrev ? `${S.read[u].n}回目・前回は${when(notePrev.at)}` : 'はじめて開いたノート'}</p><p class="lead">${esc(n.o)}</p>${n.b.map(([h, y]) => `<h2>${esc(h)}</h2>${body(y)}`).join('')}
       <h2>もっと詳しく</h2>${wikiLink(u)}${warn(u)}<p class="sub" style="margin-top:8px">圏外のときは、Kindle版で「${esc(x.name)}」を開いてください。</p>
       <p class="sub">根拠:${esc(n.s)}<br>${n.c ? `照合はまだ:${esc(n.c)}<br>` : ''}2026年4月1日時点の法令に基づく独自のまとめです。</p></main>
       ${inQuiz ? '' : `<div class="foot"><div>${nx ? `<button data-note="${nx}">次のノート</button>` : ''}${qs.length ? `<button class="go" data-unit="${u}">${arm === 'unit' ? 'もう一度押すと始めます' : `この単元の4択を解く(${qs.length}問)`}</button>` : ''}</div></div>`}`;
@@ -416,7 +423,7 @@ if (typeof document !== 'undefined') {
     const b = e.target.closest('button'); if (!b || b.disabled) return;
     const d = b.dataset;
     if (d.go) go(d.go);
-    else if (d.note) { if (view !== 'note') { noteBack = view; noteY = scrollY; } noteU = d.note; go('note'); }
+    else if (d.note) { if (view !== 'note') { noteBack = view; noteY = scrollY; } openNote(d.note); }
     else if (d.unit) { if (S.ses.field?.items.some(i => i.p != null) && arm !== 'unit') { const y = scrollY; arm = 'unit'; render(); scrollTo(0, y); } else start('field', shuffle(unitQs(d.unit))); }
     else if (d.miss != null) { missF = d.miss; render(); }
     else if (d.act) acts[d.act]();
